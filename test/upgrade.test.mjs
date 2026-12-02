@@ -539,9 +539,10 @@ test('⭐ 커밋 전 판 갱신이 깐 규칙은 키트가 문구를 바꿔 커�
     assert.ok(!existsSync(join(broken, LAID)), label);
   }
 
-  // 공유 모드도 지문은 이 PC 의 흔적 — git 에 보이지 않는다
+  // 공유 모드도 지문은 이 PC 의 흔적 — git 에 보이지 않는다(임시 키트의 커밋 전 판으로 — 실제 키트 작업 트리에 기대지 않는다)
   const repo = gitRepo({ '.harness/harness.json': JSON.stringify({ profile: 'existing', mode: 'share', state: STATE, checks: [{ id: 't', cmd: 'npm test', kind: 'junit-xml', evidence: 'r', why: '시험용' }] }), '.claude/rules/harness.md': `${fill(repoFile(RULE))}\n- 사람이 더한 줄\n` });
-  const shared = spawnSync(process.execPath, [TOOL, repo.dir, '--own-rules'], { encoding: 'utf8', env: repo.env });
+  draft('- 공유 초안');
+  const shared = up(repo.dir, { ...repo.env, HARNESS_KIT_DIRTY_OK: '1' }, '--own-rules');
   assert.equal(shared.status, 0, shared.stdout + shared.stderr);
   assert.ok(existsSync(join(repo.dir, LAID)));
   assert.equal(spawnSync('git', ['check-ignore', '-q', LAID], { cwd: repo.dir, env: repo.env }).status, 0);
