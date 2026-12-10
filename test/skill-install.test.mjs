@@ -56,6 +56,10 @@ test('⭐ 이식 검사 ② — 스킬이 없거나 키트 판과 다르면 ⛔ 
   assert.match(none.observed, /SKILL\.md 없음/);
   put(dir, DST, kit);
   put(dir, '.claude/skills/exec-review/SKILL.md', repoFile('templates/skills/exec-review/SKILL.md'));
+  const none3 = two([]);
+  assert.equal(none3.ok, false);
+  assert.match(none3.observed, /exec-edge|SKILL.md 없음/);
+  put(dir, '.claude/skills/exec-edge/SKILL.md', repoFile('templates/skills/exec-edge/SKILL.md'));
   assert.equal(two([]).ok, true, two([]).observed);
   writeFileSync(join(dir, DST), `${kit}\n- 고침\n`);
   const mine = two([]);
@@ -103,4 +107,50 @@ test('⭐ exec-review — 갱신이 옛 설치에 깐다 · 고치면 ⛔ · 로
 
   const share = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify({ ...conf, mode: 'share' }) });
   assert.ok(applyMode('share', share.dir).rows.some((x) => x.p === RDST && x.ok));
+});
+
+// 엣지 케이스 검사 스킬 exec-edge — 같은 대우 + 프로젝트 줄 파일(project.md)은 갱신이 건드리지 않는다 (30차)
+const ESRC = 'templates/skills/exec-edge/SKILL.md';
+const EDST = '.claude/skills/exec-edge/SKILL.md';
+const EPRJ = '.claude/skills/exec-edge/project.md';
+const ekit = repoFile(ESRC).replace(/\r\n/g, '\n');
+
+test('⭐ exec-edge — 옛 설치 → 갱신이 깐다 · 다시 돌려도 같다 · 고치면 ⛔ · project.md 는 그대로 남는다', () => {
+  const mine = '| 결제 변경 | 이중 승인 | 2026-12-01 겪은 일 |\n';
+  const dir = target(conf, { [EPRJ]: mine });
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(read(dir, EDST), ekit);
+  assert.match(r.stdout, /✅ \.claude\/skills\/exec-edge\/SKILL\.md — 새로 깔았다/);
+  assert.equal(read(dir, EPRJ), mine);
+  const again = run(dir);
+  assert.match(again.stdout, /exec-edge\/SKILL\.md — 이미 지금 것/);
+  assert.equal(read(dir, EPRJ), mine);
+
+  const edited = target(conf, { [EDST]: `${ekit}\n- 고침\n`, [EPRJ]: mine });
+  assert.match(run(edited).stdout, /⛔ \.claude\/skills\/exec-edge\/SKILL\.md — 프로젝트가 고쳤다/);
+  assert.equal(read(edited, EPRJ), mine);
+});
+
+test('⭐ exec-edge — 이식 검사 ② 가 없음 · 다름을 ⛔ · 로컬 설치는 폴더째(project.md 도) 숨기고 공유는 SKILL.md 를 추적한다', () => {
+  const dir = target({ ...conf }, {});
+  for (const d of ['lib', 'tools', 'policy']) cpSync(join(KIT, d), join(dir, '.harness', d), { recursive: true });
+  const fill = (s) => s.replaceAll('<decisions>', '<decisions>').replaceAll('<graph-tools>', '.harness/tools').replaceAll('<graph-rules>', '`.claude/rules/graph.md`');
+  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], [SRC, DST], [RSRC, RDST]]) put(dir, dst, fill(repoFile(src)));
+  put(dir, '.claude/settings.local.json', JSON.stringify(applyPolicy({}, { local: true }).settings));
+  const two = () => checkInstall(dir, { plugins: [] }).find((x) => x.n === '②');
+  assert.equal(two().ok, false);
+  assert.match(two().observed, /exec-edge|SKILL\.md 없음/);
+  put(dir, EDST, ekit);
+  assert.equal(two().ok, true, two().observed);
+  writeFileSync(join(dir, EDST), `${ekit}\n- 고침\n`);
+  assert.match(two().observed, /SKILL\.md 프로젝트가 고쳤다/);
+
+  const local = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify(conf) });
+  applyMode('local', local.dir);
+  put(local.dir, EDST, 'x');
+  put(local.dir, EPRJ, 'x');
+  for (const p of [EDST, EPRJ]) assert.equal(spawnSync('git', ['check-ignore', '-q', p], { cwd: local.dir }).status, 0, p);
+  const share = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify({ ...conf, mode: 'share' }) });
+  assert.ok(applyMode('share', share.dir).rows.some((x) => x.p === EDST && x.ok));
 });

@@ -131,7 +131,7 @@ export function checkInstall(dir, { plugins, version } = {}) {
     });
     row(n, what, notes.map(([, s]) => s).join(' · '), notes.every(([ok]) => ok));
   };
-  docs('②', '규칙 harness.md · graph.md · 스킬 exec-cycle · exec-review 가 키트 판(자리 채움)과 같다', DOCS);
+  docs('②', '규칙 harness.md · graph.md · 스킬 exec-cycle · exec-review · exec-edge 가 키트 판(자리 채움)과 같다', DOCS);
   // ③ 키트에서 지운 문서(스킬 · 에이전트 정의) — 손대지 않은 판은 갱신이 걷고(① 도 본다), 고친 판은 설치가 정리한다
   const rd = removedDocs(dir, fill);
   row('③', '키트에서 지운 문서(policy/removed.json docs — final-gate · kit-implementer · kit-verifier)가 설치본에 0',

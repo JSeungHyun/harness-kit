@@ -38,7 +38,7 @@ const PLUGINS = [{ id: 'superpowers@harness-kit', scope: 'user', enabled: false,
 function installed({ mode = 'local', profile = 'existing', checks = [CHECK], files = {}, state } = {}) {
   const dir = target({ profile, mode, ...(state ? { state } : {}), checks });
   for (const d of ['lib', 'tools', 'policy']) cpSync(join(KIT, d), join(dir, '.harness', d), { recursive: true });
-  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], ['templates/skills/exec-cycle/SKILL.md', '.claude/skills/exec-cycle/SKILL.md'], ['templates/skills/exec-review/SKILL.md', '.claude/skills/exec-review/SKILL.md']]) {
+  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], ['templates/skills/exec-cycle/SKILL.md', '.claude/skills/exec-cycle/SKILL.md'], ['templates/skills/exec-review/SKILL.md', '.claude/skills/exec-review/SKILL.md'], ['templates/skills/exec-edge/SKILL.md', '.claude/skills/exec-edge/SKILL.md']]) {
     put(dir, dst, fill(repoFile(src)));
   }
   const local = mode !== 'share';
