@@ -616,3 +616,18 @@ test('⭐ --gaps — 바꾼 파일을 가리키는 살아있는 기록이 하나
   assert.equal(readFileSync(s.store, 'utf8'), before, '기록은 쓰지 않는다');
   assert.equal(s.run('graph-find', ['--gaps', '9월']).status, 1);
 });
+
+test('⭐ graph-append 는 자기 대체 기록을 exit 1 로 거부하고 기록 파일을 바꾸지 않는다 — 정상 대체는 받는다', () => {
+  const s = scene([{ req: 'A' }]);
+  const before = readFileSync(s.store, 'utf8');
+  const r = s.run('graph-append', [], JSON.stringify({ req: 'A', supersedes: 'A', files: ['x.mjs'] }));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /자기 대체/);
+  assert.equal(readFileSync(s.store, 'utf8'), before);
+  const multi = s.run('graph-append', [], [{ req: 'B', files: ['x.mjs'] }, { req: 'C', supersedes: ['A', 'C'], files: ['x.mjs'] }].map((x) => JSON.stringify(x)).join('\n'));
+  assert.equal(multi.status, 1);
+  assert.equal(readFileSync(s.store, 'utf8'), before, '한 건이라도 거부되면 아무것도 쓰지 않는다');
+  const ok = s.run('graph-append', [], JSON.stringify({ req: 'A2', supersedes: 'A', files: ['x.mjs'] }));
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(readFileSync(s.store, 'utf8'), /"supersedes":"A"/);
+});

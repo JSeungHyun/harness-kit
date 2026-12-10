@@ -46,6 +46,8 @@ const termKeys = (r) => (Array.isArray(r.terms) ? r.terms : Object.keys(r.terms 
 const termPairs = (r) => (Array.isArray(r.terms) ? [] : Object.entries(r.terms || {}));
 // supersedes 는 문자열 1개 또는 배열(조각 여러 건을 정본 1건으로 통합할 때)
 export const sup = (r) => [].concat(r.supersedes || []).filter(Boolean);
+// 자기 대체 — 쓰는 때(graph-append)와 --check 가 같은 판정을 쓴다
+export const selfSupersedes = (r, s) => (s === undefined ? sup(r).includes(r.req) : s === r.req);
 
 // 훅과 CLI 가 같은 토크나이저를 쓴다. 조사를 떼야 용어 정확일치가 걸리고, 원형도 남겨 잘못 떼도 손해가 없다
 const JOSA = ['으로서의', '으로서도', '으로써만', '로서만', '으로서', '으로써', '이라고', '에서는', '에서도', '으로는', '으로도', '에게서', '에게도', '에게는', '부터는', '까지는', '만으로', '로서', '로써', '한테서', '께서', '에서', '에는', '에도', '으로', '부터', '까지', '에게', '한테', '이나', '라도', '이란', '이라', '라고', '처럼', '만큼', '같이', '보다', '마다', '조차', '마저', '밖에', '대로', '더러', '뿐', '께', '는', '은', '를', '을', '가', '이', '의', '에', '도', '만', '과', '와', '랑', '로', '나', '란'];
@@ -243,7 +245,7 @@ export function check(recs, { fileExists } = {}) {
       const old = byReq.get(s);
       if (!old) { problems.push(['고아 대체', `줄${r.seq} ${r.req.slice(0, 40)} → 「${s.slice(0, 40)}」 (그런 기록 없음)`]); continue; }
       if (old.seq >= r.seq) problems.push(['기록순 역행', `줄${r.seq} 가 줄${old.seq} 을 대체 — 나중 것이 먼저 기록될 수 없다`]);
-      if (old.req === r.req) problems.push(['자기 대체', `줄${r.seq} ${r.req.slice(0, 40)}`]);
+      if (selfSupersedes(r, s)) problems.push(['자기 대체', `줄${r.seq} ${r.req.slice(0, 40)}`]);
       // 소급 기록이 최신을 대체하면 기록순은 정상이어도 세상시간으로는 과거가 최신을 무효화한다
       if (r.date && old.date && r.date < old.date) {
         problems.push(['세상시간 역행', `${r.date} 기록이 더 최신인 ${old.date} 을 대체 — 소급 기록에는 supersedes 를 붙이지 않는다`]);
