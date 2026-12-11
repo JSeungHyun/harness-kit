@@ -13,13 +13,16 @@ const NET = '1. L3: delete: 안 쓰는 분기.\nnet: -4 lines possible.';
 // 기록 줄 짓기 — 실제 모양: 사용자 슬래시 명령은 문자열 content, 도구 호출은 assistant tool_use, 결과는 user tool_result
 let n = 0;
 const msg = (type, content) => JSON.stringify({ type, isSidechain: false, message: { role: type, content } });
-const cycle = (args = '함수 추가') => msg('user', `<command-message>exec-cycle</command-message>\n<command-name>/exec-cycle</command-name>\n<command-args>${args}</command-args>`);
 const say = (text) => msg('assistant', [{ type: 'text', text }]);
 const call = (name, input) => {
   const id = `toolu_${++n}`;
   return { id, line: msg('assistant', [{ type: 'tool_use', id, name, input }]) };
 };
 const result = (id, text, isError = false) => msg('user', [{ type: 'tool_result', tool_use_id: id, content: text, ...(isError ? { is_error: true } : {}) }]);
+// 정확성 리뷰 호출 한 쌍(호출 · 결과) — 32차. 기본 장면 도우미 cycle · review 는 이것을 포함하고, 정확성 리뷰 시험만 cycleBare · reviewBare 를 쓴다
+const crLines = (skill = 'code-review', text = '결함 없음', isError = false) => { const c = call('Skill', { skill, args: 'medium src/a.js' }); return `${c.line}\n${result(c.id, text, isError)}`; };
+const cycleBare = (args = '함수 추가') => msg('user', `<command-message>exec-cycle</command-message>\n<command-name>/exec-cycle</command-name>\n<command-args>${args}</command-args>`);
+const cycle = (args) => `${cycleBare(args)}\n${crLines()}`;
 
 // 한 장면 — 임시 프로젝트 · 기록 파일 · 훅 실행
 function scene() {
@@ -27,6 +30,7 @@ function scene() {
   const path = join(proj, 'session.jsonl');
   writeFileSync(path, '');
   const w = (...lines) => appendFileSync(path, `${lines.join('\n')}\n`);
+  const cr = (...a) => w(crLines(...a));
   const edit = (file = 'src/a.js', name = 'Edit') => {
     const c = call(name, name === 'NotebookEdit' ? { notebook_path: join(proj, file) } : { file_path: join(proj, file) });
     w(c.line, result(c.id, '수정함'));
@@ -41,7 +45,7 @@ function scene() {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim() ? JSON.parse(r.stdout) : null;
   };
-  return { proj, path, w, edit, verify, run, ids };
+  return { proj, path, w, cr, edit, verify, run, ids };
 }
 const blocked = (out) => out?.decision === 'block';
 
@@ -225,7 +229,8 @@ test('⭐ 큰 기록(수십 MB · 요청 사본 줄 포함)에서도 30초 안�
 });
 
 // 검증 전용 /exec-review — 코드 수정이 없어도 호출 뒤 verify 통과 + 리뷰 결과가 있어야 끝낸다
-const review = (args = '') => msg('user', `<command-message>exec-review</command-message>\n<command-name>/exec-review</command-name>\n<command-args>${args}</command-args>`);
+const reviewBare = (args = '') => msg('user', `<command-message>exec-review</command-message>\n<command-name>/exec-review</command-name>\n<command-args>${args}</command-args>`);
+const review = (args) => `${reviewBare(args)}\n${crLines()}`;
 
 test('⭐ exec-review 뒤 아무것도 안 하고 끝내면 되돌린다 — 수정이 없어도', () => {
   const s = scene();
@@ -561,4 +566,145 @@ test('⭐ verify 를 아예 안 돌렸을 때의 차단 이유도 출력을 자�
   s.edit();
   s.w(say(NET));
   assert.match(s.run().reason, /자르거나 버리지/);
+});
+
+// 32차 — 정확성 리뷰(code-review) 호출: 테스트가 돌리지 않는 코드를 고쳤을 때 · exec-review 는 항상
+test('⭐ 코드 수정 · verify · 과설계 리뷰가 있어도 code-review 호출이 없으면 되돌린다', () => {
+  const s = scene();
+  s.w(cycleBare());
+  s.edit();
+  s.verify();
+  s.w(say(NET));
+  const out = s.run();
+  assert.ok(blocked(out));
+  assert.match(out.reason, /정확성 리뷰/);
+  assert.match(out.reason, /code-review/);
+  assert.match(out.reason, /medium/);
+  assert.doesNotMatch(out.reason, /verify 가 없|ponytail 과설계/);
+});
+
+test('⭐ code-review 를 부르면 통과 — 「무엇:code-review」 이름도 · 백그라운드로 돌아 알림이 아직 없어도', () => {
+  for (const [skill, text] of [['code-review', '리뷰 끝'], ['code-review:code-review', '리뷰 끝'], ['code-review', 'Review is running in the background. You will be notified']]) {
+    const s = scene();
+    s.w(cycleBare());
+    s.edit();
+    s.verify();
+    s.cr(skill, text);
+    s.w(say(NET));
+    assert.equal(s.run(), null, skill + text);
+  }
+});
+
+test('⭐ code-review 결과가 오류면 호출로 치지 않는다 — 다른 스킬 이름도', () => {
+  const s = scene();
+  s.w(cycleBare());
+  s.edit();
+  s.verify();
+  s.cr('code-review', 'Unknown skill', true);
+  s.cr('simplify');
+  s.w(say(NET));
+  assert.match(s.run().reason, /정확성 리뷰/);
+  s.cr();
+  assert.equal(s.run(), null);
+});
+
+test('⭐ code-review 뒤 코드를 더 고쳐도 정확성 리뷰는 다시 안 요구한다 — verify · 과설계 리뷰는 다시 요구한다', () => {
+  const s = scene();
+  s.w(cycleBare());
+  s.edit();
+  s.verify();
+  s.cr();
+  s.w(say(NET));
+  assert.equal(s.run(), null);
+  s.edit('src/b.js');
+  const out = s.run();
+  assert.ok(blocked(out));
+  assert.doesNotMatch(out.reason, /정확성 리뷰/);
+  assert.match(out.reason, /verify/);
+  assert.match(out.reason, /ponytail/);
+});
+
+test('⭐ 테스트가 돌리는 파일만 고치면 정확성 리뷰를 요구하지 않는다 — 안 돌리는 파일을 고치면 요구한다', () => {
+  const s = withChecks(COVER);
+  s.w(cycleBare());
+  s.edit('src/a.js');
+  s.verify();
+  s.w(say(NET));
+  assert.equal(s.run(), null);
+  s.edit('db/fixture.sql');
+  s.w(say(NET));
+  assert.match(s.run().reason, /정확성 리뷰/);
+});
+
+test('⭐ 덮는 검사가 tests none · -compile 처방뿐이면 요구하고, 테스트 검사가 같이 덮으면 요구하지 않는다', () => {
+  const none = { id: 'ui', kind: 'exit-code', cmd: 'x', covers: ['src/**'], tests: 'none', why: '화면' };
+  const comp = { id: 'build', kind: 'exit-code', cmd: 'x', covers: ['src/**'], recipe: 'maven-compile' };
+  for (const checks of [[none], [comp], [none, comp]]) {
+    const s = withChecks(checks);
+    s.w(cycleBare());
+    s.edit('src/a.js');
+    s.verify();
+    s.w(say(NET));
+    assert.match(s.run().reason, /정확성 리뷰/, JSON.stringify(checks));
+  }
+  for (const checks of [[comp, COVER[0]], [none, COVER[0]]]) {
+    const s = withChecks(checks);
+    s.w(cycleBare());
+    s.edit('src/a.js');
+    s.verify();
+    s.w(say(NET));
+    assert.equal(s.run(), null, JSON.stringify(checks));
+  }
+});
+
+test('⭐ 경로를 모르는 수정 · 깨진 harness.json · 서브에이전트 수정은 정확성 리뷰를 요구한다', () => {
+  const s = withChecks(COVER);
+  s.w(cycleBare());
+  const c = call('Edit', {});
+  s.w(c.line, result(c.id, '수정함'));
+  s.verify();
+  s.w(say(NET));
+  assert.match(s.run().reason, /정확성 리뷰/);
+  const t = scene();
+  put(t.proj, '.harness/harness.json', '{깨짐');
+  t.w(cycleBare());
+  t.edit();
+  t.verify(true, undefined, '✅ 아무개 — 통과');
+  t.w(say(NET));
+  assert.match(t.run().reason, /정확성 리뷰/);
+  const u = withChecks(COVER);
+  u.w(cycleBare());
+  const a = call('Agent', { subagent_type: 'general-purpose', prompt: '구현' });
+  u.w(a.line, result(a.id, '끝'));
+  u.verify();
+  u.w(say(NET));
+  assert.match(u.run().reason, /정확성 리뷰/);
+});
+
+test('⭐ exec-review 는 수정이 없어도 code-review 호출이 없으면 되돌린다', () => {
+  const s = scene();
+  s.w(reviewBare());
+  s.verify();
+  s.w(say(NET));
+  assert.match(s.run().reason, /정확성 리뷰/);
+  s.cr();
+  assert.equal(s.run(), null);
+});
+
+test('⭐ 사이클을 안 불렀으면 code-review 가 없어도 통과 — 앞선 사이클의 호출은 새 사이클에 안 쳐준다', () => {
+  const s = scene();
+  s.edit();
+  s.w(say('끝'));
+  assert.equal(s.run(), null);
+  const t = scene();
+  t.w(cycle());
+  t.edit();
+  t.verify();
+  t.w(say(NET));
+  assert.equal(t.run(), null);
+  t.w(cycleBare('둘째 일'));
+  t.edit();
+  t.verify();
+  t.w(say(NET));
+  assert.match(t.run().reason, /정확성 리뷰/);
 });

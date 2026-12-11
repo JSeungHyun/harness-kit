@@ -19,10 +19,11 @@ test('⭐ 앞머리 — 사용자가 부를 때만(disable-model-invocation) · 
   assert.match(h, /timeout: 30/);
 });
 
-test('⭐ 본문 — 단계 다섯(설계 · 계획 · 구현 · verify · ponytail)과 보고 · superpowers · ponytail 은 Skill 도구가 아니라 cycle-skill 로 파일을 읽는다', () => {
+test('⭐ 본문 — 단계 일곱(설계 · 계획 · 구현 · verify · 정확성 리뷰 · ponytail · 보고) · superpowers · ponytail 은 Skill 도구가 아니라 cycle-skill 로 파일을 읽는다', () => {
   const b = body();
-  for (const word of ['brainstorming', 'writing-plans', 'executing-plans', 'verify.mjs', 'ponytail-review', 'cycle-skill.mjs']) assert.ok(b.includes(word), word);
+  for (const word of ['brainstorming', 'writing-plans', 'executing-plans', 'verify.mjs', 'ponytail-review', 'cycle-skill.mjs', 'code-review', 'medium']) assert.ok(b.includes(word), word);
   assert.match(b, /Skill 도구/);
+  assert.match(b, /^7\. 보고/m);
   assert.match(b, /net:/);
   assert.match(b, /Lean already/);
   assert.match(b, /그래프/);
@@ -36,7 +37,7 @@ test('깔리는 문서 목록에 있다 — 설치 위치 · 갈래(kit) · 템�
   assert.equal(partOf('.claude/skills/exec-cycle/SKILL.md', {}), 'kit');
 });
 
-test('⭐ exec-review — 검증 전용 · 같은 훅 · 설계 단계 없이 verify · ponytail · 보고 · 깔리는 문서 목록에 있다', () => {
+test('⭐ exec-review — 검증 전용 · 같은 훅 · 설계 단계 없이 verify · 정확성 리뷰 · ponytail · 보고 · 깔리는 문서 목록에 있다', () => {
   const R = 'templates/skills/exec-review/SKILL.md';
   const h = repoFile(R).replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
   const b = repoFile(R).replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n/, '');
@@ -44,7 +45,7 @@ test('⭐ exec-review — 검증 전용 · 같은 훅 · 설계 단계 없이 ve
   assert.match(h, /^disable-model-invocation: true$/m);
   assert.match(h, /command: 'node "\$\{CLAUDE_PROJECT_DIR\}\/\.harness\/tools\/cycle-gate\.mjs"'/);
   assert.match(h, /timeout: 30/);
-  for (const word of ['verify.mjs', 'ponytail-review', 'cycle-skill.mjs', 'net:', 'Lean already', '그래프']) assert.ok(b.includes(word), word);
+  for (const word of ['verify.mjs', 'ponytail-review', 'cycle-skill.mjs', 'net:', 'Lean already', '그래프', 'code-review', 'medium']) assert.ok(b.includes(word), word);
   assert.ok(!/brainstorming|writing-plans|executing-plans/.test(b), '설계 · 계획 · 구현 단계가 없다');
   assert.ok(b.length < 1500, `본문 ${b.length}자 — 짧게`);
   assert.deepEqual(DOCS.find(([src]) => src === R), [R, '.claude/skills/exec-review/SKILL.md', 'exec-review']);
