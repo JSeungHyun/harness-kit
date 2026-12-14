@@ -4,10 +4,11 @@
 //   node .harness/tools/verify.mjs [대상] [--baseline]   --baseline: 지금의 junit 실패를 알려진 실패 기준선으로 쓴다
 
 import { exec, execFile } from 'node:child_process';
-import { readFileSync, readdirSync, existsSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, lstatSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
-import { loadConfig, cli } from '../lib/config.mjs';
+import { loadConfig, cli, CONFIG } from '../lib/config.mjs';
 import { judgeJunitXml } from '../lib/evidence.mjs';
+import { otherTrees, worktrees, linkItems, linkState } from '../lib/worktree.mjs';
 
 const status = (err) => (err ? (Number.isInteger(err.code) ? err.code : 1) : 0);
 
@@ -101,6 +102,19 @@ cli(import.meta.url, async () => {
   if (args.includes('--baseline')) return writeBaselines(cfg);
   const results = await runChecks(cfg);
   if (results.length === 0) throw new Error('선언된 검사가 없다 — .harness/harness.json 의 checks 가 비어 있다');
+  // 이 판정은 대상 폴더의 코드만 본다 — 메인에서 돌린 녹색이 작업 트리 코드의 증거로 읽혔다(33차)
+  const others = otherTrees(cfg.root);
+  if (others.length) {
+    const show = (p) => p.replace(/\\/g, '/');
+    console.log(`대상: ${show(cfg.root)} — 다른 작업 트리 ${others.length}개의 코드는 보지 않는다(거기서 고쳤으면 그 폴더에서 verify)`);
+    const [main, ...trees] = worktrees(cfg.root);
+    const bare = trees.filter((t) => !existsSync(join(t, CONFIG)));
+    if (bare.length) console.log(`⚠️ 하네스 없는 작업 트리: ${bare.map(show).join(' · ')} — 잇기: node .harness/tools/worktree-link.mjs <경로>`);
+    // 하드링크는 편집 한 번에 끊겨 작업 트리 쪽 규칙이 조용히 낡는다 — 이어진 작업 트리마다 메인과 견준다
+    const items = bare.length === trees.length ? [] : linkItems(main);
+    const off = trees.filter((t) => !bare.includes(t) && lstatSync(join(t, '.harness')).isSymbolicLink() && items.some((i) => linkState(main, t, i) !== 'same'));
+    if (off.length) console.log(`⚠️ 메인과 어긋난 작업 트리(규칙 · 설정이 끊겼거나 다르다): ${off.map(show).join(' · ')} — 다시 잇기: node .harness/tools/worktree-link.mjs <경로>`);
+  }
   // 검사가 코드를 돌리지 않으면 녹색은 코드 변경의 증거가 아니다 — 그 턴의 증거는 /code-review 다
   if (!cfg.checks.some((c) => c.covers?.length)) console.log('코드 검사 없음 — 코드 변경의 증거는 /code-review');
   for (const r of results) {

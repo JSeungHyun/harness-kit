@@ -491,7 +491,19 @@ if (process.argv[1] && process.argv[1].endsWith('graph-find.mjs')) {
 
   // 무결성 검증 — 문자열 참조로 잇는 구조의 유일한 약점을 시끄럽게 만든다
   if (args[0] === '--check') {
-    const { problems, sameReq, gone, noRecorded, retro, stale, unmarked, offTopic, dupTerms } = check(recs, { fileExists: (f) => existsSync(f) });
+    // 기록 파일은 작업 트리끼리 함께 쓴다(worktree-link) — 여기 이력에 없던 파일이 다른 작업 트리에 있으면 아직 안 합쳐진 브랜치의 것이다. 이력에 있던 파일이면 지운 것이라 그대로 ⛔
+    const { spawnSync } = await import('node:child_process');
+    const git = (...a) => spawnSync('git', a, { encoding: 'utf8' }).stdout ?? '';
+    let trees;
+    const elsewhere = new Set();
+    const inOtherTree = (f) => {
+      if (!trees) {
+        const top = resolve(git('rev-parse', '--show-toplevel').trim() || '.').toLowerCase();
+        trees = git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => resolve(l.slice(9).trim())).filter((t) => t.toLowerCase() !== top);
+      }
+      return trees.some((t) => existsSync(join(t, f))) && !git('log', '-1', '--format=%h', '--', f).trim() && Boolean(elsewhere.add(f));
+    };
+    const { problems, sameReq, gone, noRecorded, retro, stale, unmarked, offTopic, dupTerms } = check(recs, { fileExists: (f) => existsSync(f) || inOtherTree(f) });
     console.log(`기록 ${recs.length}건 · 대체 사슬 ${recs.filter((r) => r.supersedes).length}건\n`);
     console.log('── 줄 형식 ──');
     console.log(broken.length ? `  ⛔ 깨진 줄 ${broken.length}개 — 줄 ${broken.join(', ')} (JSON 이 아니거나 req 가 없다 — 어느 도구도 읽지 못한다)\n` : '  이상 없음.\n');
@@ -503,7 +515,8 @@ if (process.argv[1] && process.argv[1].endsWith('graph-find.mjs')) {
       console.log('       ⇒ 병합이 제자리 수정의 옛 줄까지 남긴 것이면 옛 줄을 지운다. 여럿이 쓰는 기록은 제자리에서 고치지 말고 supersedes 로 새 줄을 쓴다');
     }
     console.log('\n── 경로 무결성 (그래프가 코드보다 낡았나) ──');
-    if (!gone.length) console.log(`  이상 없음 — 참조 경로 전부 존재.`);
+    if (!gone.length && !elsewhere.size) console.log(`  이상 없음 — 참조 경로 전부 존재.`);
+    if (elsewhere.size) console.log(`  ⚠️ 다른 작업 트리에만 있는 경로 ${elsewhere.size}개 — 그 브랜치가 합쳐지기 전이다: ${[...elsewhere].slice(0, 5).join(', ')}`);
     for (const [r, f] of gone) console.log(`  ⛔ 없는 경로  ${f}\n              ← ${r.date} ${r.req.slice(0, 44)}`);
     console.log('\n── 용어 선점 (낡은 값이 최신을 밀어내나) ──');
     console.log(`  중복 용어 ${dupTerms}개 중 과거가 1위인 것 ${stale.length}개`);

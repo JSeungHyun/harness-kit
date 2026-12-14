@@ -4,7 +4,7 @@
 //   node <kit>/tools/install-check.mjs --all <폴더>   # 그 아래 설치마다 ⑨ 판 · ① 동일 · 설치 글의 그래프 쓰는 법(⑤ 일부) — 키트를 고친 뒤 이 PC 설치가 모두 같은 판인가
 // 키트 소유 · 프로젝트 설정 · 프로젝트 데이터의 자리는 lib/parts.mjs 한 곳 — 설정 · 데이터는 판정 줄 아래 「프로젝트 맞춤」에 보이고 판정하지 않는다.
 // ⛔ 하나라도 ⛔ 면 exit 1 — 「이식 성공」은 이 도구의 판정 줄로만 쓴다(설치 세션의 글이 아니라).
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { join, basename, relative } from 'node:path';
@@ -75,9 +75,12 @@ export function checkAll(root, config = join(KIT, CONFIG)) {
   assertKit('install-check');
   const skip = readJson(config).installs?.skip ?? [];
   const audited = readJson(config).installs?.graphAudit ?? {};
-  const names = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+  const found = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
     // 키트 저장소(이 레포 · 다른 클론)는 자기 verify 용 harness.json 만 있다 — 설치가 아니다
     .filter((n) => existsSync(join(root, n, CONFIG)) && !existsSync(join(root, n, 'templates', 'rules', 'harness.md')));
+  // .harness 가 링크면 다른 설치에 이은 작업 트리다(worktree-link) — 같은 파일을 두 번 세면 감사 ⚠️ 가 거짓으로 뜬다
+  const tree = (n) => lstatSync(join(root, n, '.harness')).isSymbolicLink();
+  const names = found.filter((n) => !tree(n));
   const all = names.filter((n) => !skip.includes(n)).map((n) => ({ name: n, ver: sameCommit(join(root, n)), files: sameFiles(join(root, n), filler(readJson(join(root, n, CONFIG)))), rules: graphRules(join(root, n)), gone: removedRefs(join(root, n)), audit: auditGap(join(root, n), audited[n]) }));
   const cell = (s) => s.replace(/\|/g, '\\|');
   const same = (a) => a.ver.ok && a.files.ok && !a.rules.length && !a.gone.length;
@@ -94,6 +97,7 @@ export function checkAll(root, config = join(KIT, CONFIG)) {
     ok: all.length > 0 && !bad.length && !dirty && !cycle.problems.length,
     text: [...(dirty ? [dirty, ''] : []), '| 설치 | ⑨ 판 | ① 도구 · lib · 정책 | 그래프 쓰는 법 | 지운 것 가리킴 | 그래프 감사 | 사이클 | 맞나 |', '|---|---|---|---|---|---|---|---|',
       ...names.filter((n) => skip.includes(n)).map((n) => `| ${n} | 제외(.harness/harness.json installs.skip) | | | | | | — |`),
+      ...found.filter(tree).map((n) => `| ${n} | 이은 작업 트리(.harness 링크) — 설치로 세지 않는다 | | | | | | — |`),
       ...all.map((a) => `| ${a.name} | ${cell(a.ver.observed)} | ${cell(a.files.observed)} | ${a.rules.length ? `설치 글에 따로 ${list(a.rules)}` : '키트 graph.md 하나'} | ${a.gone.length ? `설치 글이 지운 것을 가리킴 ${list(a.gone)}` : '없음'} | ${a.audit.cell} | ${cyc} | ${same(a) ? '✅' : '⛔'} |`),
       ...(!dirty && all.some((a) => a.audit.late) ? ['', `⚠️ 그래프 감사가 밀린 설치: ${all.filter((a) => a.audit.late).map((a) => a.name).join(' · ')} — 절차 docs/graph-port.md §주기 감사`] : []),
       ...(gone.length ? ['', `⚠️ installs.skip 에 있는데 이 폴더에 설치가 없다: ${gone.join(' · ')} — 목록이 낡았다`] : []),

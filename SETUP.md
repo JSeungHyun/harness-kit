@@ -80,6 +80,14 @@ node .harness/tools/install-mode.mjs local      # 또는 share — ⛔ exit 0 �
 
 **공유 모드 — 민감 정보 패턴을 프로젝트에 맞춘다.** `.harness/scan.json` 의 기본 7종은 예시라 프로젝트 형식을 모른다(실측: 기본 6종 중 4종이 실제 값을 못 잡았다 — 각 패턴의 `놓치는 것` 참고). 사용자에게 **사번 형식 · 사내 호스트 목록 · 이슈 번호 형식** 셋을 묻고, 패턴을 고치거나 더한 뒤 `"reviewed": true` 로 바꾼다. 맞추기 전에는 scan-shared 가 「⚠️ 기본 패턴 그대로다」를 낸다(커밋은 막지 않는다). ⛔ 비대화형이면 `false` 로 두고 「사용자가 결정해야 하는 것」에 남긴다 — 실제 값으로 패턴을 지어내지 않는다.
 
+**로컬 전용 설치와 작업 트리** — 설치 경로가 git 에 없어 `git worktree add` 로 만든 작업 트리에는 따라가지 않는다(공유 설치는 git 이 가져온다). 작업 트리를 만든 뒤 잇는다:
+
+```bash
+node .harness/tools/worktree-link.mjs <작업 트리>     # 다시 돌려도 같다 — ⛔ exit 0 이어야 한다
+```
+
+폴더(`.harness` · 스킬 등)는 메인을 가리키는 링크(Windows 정션 · 그 밖 심볼릭 링크)로, 규칙(`.claude/rules/`) · `.claude/settings.local.json` · `CLAUDE.local.md` 는 파일 하드링크로 잇는다 — 기록 · 도구가 한 벌이라 갱신도 메인 한 번이면 된다. ⛔ `.claude` 를 통째로 링크하거나 지시 파일을 `@../메인/…` import 로 두지 않는다: 폴더 링크 안의 규칙과 프로젝트 밖을 가리키는 import 는 Claude Code 가 읽지 않는다(2026-12-14 실측 — 스킬 · 훅은 폴더 링크로도 읽힌다). ⛔ 복사하지 않는다(복사한 기록은 갈라지고 작업 트리와 함께 지워진다). 하드링크는 편집 도구가 파일을 바꿔치기해 저장하면 끊긴다 — verify 가 「⚠️ 메인과 어긋난 작업 트리」로 알리고, 도구를 다시 돌리면 내용이 같은 것은 다시 잇고 다른 것은 덮지 않고 exit 1 이다(맞는 내용을 메인에 두고 작업 트리 것을 지운 뒤 다시). 작업 트리에 따로 있는 폴더도 덮지 않는다. 그 코드의 검증은 그 폴더에서 한다(`cd <작업 트리> && node .harness/tools/verify.mjs`) — 메인의 verify 는 다른 작업 트리가 있으면 첫 줄에 판정 대상을 밝히고 하네스 없는 작업 트리를 이름으로 알린다. 프로젝트 고유 폴더(의존성 · 문서 등)는 그 프로젝트가 잇는다. `git worktree remove` 뒤 폴더와 링크가 남으면 폴더를 지운다(메인 쪽 내용은 남는다 — 이 PC 실측).
+
 exit 1 이면 출력의 ⛔ 경로를 `git check-ignore -v <경로>` 로 보고 사용자에게 알린다 — 어느 규칙이 막는지가 답이다.
 ⚠️ 이 PC 의 전역 gitignore 가 `.claude/` · `AGENTS.md` · `CLAUDE.md` 를 무시할 수 있다. 공유 모드는 저장소 `.gitignore` 가 그것을 이긴다.
 
@@ -304,6 +312,7 @@ node <kit>/tools/install-check.mjs <대상>    # ①~⑨ 표 + 판정 줄 — �
 - 코드 변경의 완료 증거는 node .harness/tools/verify.mjs — 코드를 바꾼 턴은 /ponytail-review, 검사가 덮지 않는 코드면 /code-review 도
 - 요구가 오면 그래프 먼저 (node .harness/tools/graph-find.mjs), 끝나면 기록 — 코드를 바꾼 턴은 기록(뒤에 --check) 또는 「그래프: 기록 안 함 — <이유>」 한 줄
 - 프로젝트 설정의 자동 승인(allow)은 이 폴더를 신뢰해야 적용된다 — 대화형으로 한 번 열어 신뢰 대화상자를 수락한다 (실측: 신뢰 전에는 「Ignoring … permissions.allow entries」)
+- (로컬 전용) git 작업 트리에는 하네스가 따라가지 않는다 — 만든 뒤 node .harness/tools/worktree-link.mjs <작업 트리>, 그 코드의 검증은 그 폴더에서
 ```
 
 ## 갱신 — 이미 얹은 프로젝트를 키트의 새 버전으로
