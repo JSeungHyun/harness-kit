@@ -334,7 +334,7 @@ export function upgrade(dir, { ownRules = false, migrate = false } = {}) {
       writeFileSync(at, to(readFileSync(join(KIT, src), 'utf8')));
       lay(dst, nl(readFileSync(at, 'utf8')));
       if (raw.mode !== 'share') hideLocal(dir, dst.slice(0, dst.lastIndexOf('/') + 1));
-      out.push(`✅ ${dst} — 새로 깔았다(키트 기본 스킬 — 사용자가 /${name} 로 부를 때만 쓰인다)`);
+      out.push(`✅ ${dst} — 새로 깔았다(키트 기본 스킬 — ${name === 'exec-cycle' ? `새 기능 요청에 세션이 스스로 시작하거나 사용자가 /${name} 로 부른다` : `사용자가 /${name} 로 부를 때만 쓰인다`})`);
       continue;
     }
     if (!existsSync(at)) { out.push(`· ${dst} — 없다(얹지 않은 모듈) · 그대로`); continue; }

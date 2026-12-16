@@ -40,6 +40,18 @@ test('⭐ 플러그인을 꺼 둬도 찾는다 — 켬/끔은 settings 의 일�
   assert.equal(run(dir, 'superpowers', 'writing-plans').status, 0);
 });
 
+test('⭐ 34차 — 계획 스킬(writing-plans)은 경로 다음 줄에 Execution Handoff 를 덮는 줄을 같이 낸다 · 다른 스킬은 경로 한 줄뿐', () => {
+  const dir = home({ 'superpowers@m': [{ scope: 'user', at: 'sp', files: { 'skills/writing-plans/SKILL.md': '계획', 'skills/brainstorming/SKILL.md': '설계' } }] });
+  const plan = run(dir, 'superpowers', 'writing-plans');
+  assert.equal(plan.status, 0, plan.stderr);
+  const lines = plan.stdout.trim().split('\n');
+  assert.equal(lines[0].trim(), slash(join(dir, 'plugins/cache/sp/skills/writing-plans/SKILL.md')));
+  assert.match(lines[1], /Execution Handoff/);
+  assert.match(lines[1], /멈추지 않고/);
+  const design = run(dir, 'superpowers', 'brainstorming');
+  assert.equal(design.stdout.trim(), slash(join(dir, 'plugins/cache/sp/skills/brainstorming/SKILL.md')));
+});
+
 test('판이 여럿이면 installed_plugins 가 가리키는 것 — 사용자 범위 먼저, 없으면 가장 최근에 갱신된 것', () => {
   const skill = { 'skills/s/SKILL.md': 'x' };
   const both = home({ 'p@m': [
