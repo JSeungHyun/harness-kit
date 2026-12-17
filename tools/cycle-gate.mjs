@@ -217,7 +217,7 @@ async function main(raw) {
   const running = bgFresh && Array.isArray(input.background_tasks) && input.background_tasks.some((t) => t?.type === 'shell' && t.status === 'running' && typeof t.command === 'string' && verifyRun(t.command));
   const need = [];
   if (s.needVerify && !s.verified && !running) need.push(s.ran ? '마지막 수정 뒤 verify 가 통과하지 않았다 — 고치고 `node .harness/tools/verify.mjs` 를 출력을 자르거나 버리지 말고 exit 0 까지 다시 돌린다' : '마지막 수정 뒤 verify 가 없다 — `node .harness/tools/verify.mjs` 를 출력을 자르거나 버리지 말고 그대로 돌린다');
-  if (s.needCr && !s.cr) need.push('정확성 리뷰가 없다 — Skill 도구로 `code-review` 를 인자 `medium <바꾼 코드 파일>` 로 부른다(백그라운드로 돌면 결과 알림이 온 뒤 결함 지적을 고친다)');
+  if (s.needCr && !s.cr) need.push('정확성 리뷰가 없다 — Skill 도구로 `code-review` 를 인자 `medium --include-nits <바꾼 코드 파일>` 로 부른다(백그라운드로 돌면 결과 알림이 온 뒤 결함 지적을 고친다)');
   if (!s.reviewed && !REVIEW.test(input.last_assistant_message ?? '')) need.push('ponytail 과설계 리뷰 결과가 없다 — `node .harness/tools/cycle-skill.mjs user ponytail-review` 가 낸 파일을 읽고 리뷰해 보고에 `net: -N lines possible.` 또는 `Lean already.` 줄을 낸다');
   if (!need.length) return;
   process.stdout.write(JSON.stringify({ decision: 'block', reason: `${s.edited ? '/exec-cycle · /exec-review 중 코드를 고쳤는데' : '/exec-review 는 검증 전용이라 수정이 없어도'} 끝낼 증거가 빠졌다 — ${need.join(' · ')}.${outside.length ? ` 작업 트리에서 시작 뒤 바뀐 코드:${outside.slice(0, 3).join(' · ')}.` : ''} 사용자 행동을 기다리는 멈춤이면 마지막 줄에 \`⏸ 사용자 대기 — <이유>\` 를 적는다. 같은 이유로 계속 막히면 사용자에게 묻고 멈춘다(무엇이 막혔는지 말한다).` }));

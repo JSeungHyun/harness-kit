@@ -579,7 +579,7 @@ test('⭐ 코드 수정 · verify · 과설계 리뷰가 있어도 code-review �
   assert.ok(blocked(out));
   assert.match(out.reason, /정확성 리뷰/);
   assert.match(out.reason, /code-review/);
-  assert.match(out.reason, /medium/);
+  assert.match(out.reason, /medium --include-nits </);
   assert.doesNotMatch(out.reason, /verify 가 없|ponytail 과설계/);
 });
 

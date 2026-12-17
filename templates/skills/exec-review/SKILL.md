@@ -17,7 +17,7 @@ hooks:
 설계 · 구현은 하지 않는다. 사용자 스킬 ponytail-review 는 **Skill 도구가 아니라 파일로 읽는다**(정확성 리뷰 `code-review` 는 Skill 도구로 부른다) — `node .harness/tools/cycle-skill.mjs user ponytail-review` 가 낸 경로를 Read 한다(플러그인을 꺼 둬도 된다).
 
 1. `node .harness/tools/verify.mjs` 를 exit 0 까지(실패면 고치고 다시).
-2. 정확성 리뷰 — 항상. Skill 도구로 `code-review` 를 인자 `medium <대상 코드 파일>` 로 부른다. 백그라운드로 돌면 기다리는 동안 3 을 한다. 결함 지적은 고치고 1 을 다시 한다. 고치지 않는 지적은 이유를 보고에 적는다.
+2. 정확성 리뷰 — 항상. Skill 도구로 `code-review` 를 인자 `medium --include-nits <대상 코드 파일>` 로 부른다(`--include-nits` 를 빼면 루트 지시 파일에 적힌 저장소 관례 위반이 걸러져 돌아오지 않는다). 백그라운드로 돌면 기다리는 동안 3 을 한다. 결함 지적은 고치고 1 을 다시 한다. 고치지 않는 지적은 이유를 보고에 적는다.
 3. 과설계 리뷰 — `user ponytail-review` 를 대상 diff 에 적용한다. 지울 것은 반영하고 1 을 다시 한다.
 4. 보고 — verify 마지막 줄 · 정확성 리뷰가 찾은 것 · 고친 것 · 남긴 것 한 줄씩 · 리뷰의 `net: -N lines possible.` 줄(또는 `Lean already.`) · 작업 파일 목록 · 그래프 기록(`graph.md` 그대로).
 
