@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitRepo, put, tmp } from './scene.mjs';
 
@@ -24,7 +24,7 @@ const D = process.env.FAKE_DIR;
 const rd = (f, d) => (fs.existsSync(path.join(D, f)) ? JSON.parse(fs.readFileSync(path.join(D, f), 'utf8')) : d);
 const scn = rd('scn.json', {});
 const st = rd('fstate.json', { n: {}, cum: {}, ids: {} });
-const kind = !schema ? 'review-a' : schema.includes('"findings"') ? 'judge' : 'impl';
+const kind = !schema ? 'review-a' : schema.includes('"findings"') ? 'judge' : schema.includes('"body"') ? 'analyze' : 'impl';
 const m = /기준 id 는 (.+?) — /.exec(prompt);
 if (m) st.ids[sid] = m[1].split(' · ');
 const git = (...a) => cp.spawnSync('git', a, { encoding: 'utf8' }).stdout.trim();
@@ -37,6 +37,7 @@ if (kind === 'impl') {
   for (const [f, body] of Object.entries(e.write || {})) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); }
   out = e.out || { status: 'done', summary: 's', files: Object.keys(e.write || {}), decisions: e.decisions || [] };
 }
+if (kind === 'analyze') out = { body: e.body ?? '## 흐름\\n- src/base.txt:1 에서 시작\\n', questions: e.questions || [] };
 if (kind === 'judge') {
   const ids = st.ids[sid] || [];
   out = { criteria: ids.filter((x) => !(e.drop || []).includes(x)).map((x) => ({ id: x, verdict: (e.unmet || []).includes(x) ? 'unmet' : (e.unknown || []).includes(x) ? 'unknown' : 'met', evidence: 'ev' })), findings: e.findings || [], extra: e.extra || [], overall: e.overall || 'pass' };
@@ -373,7 +374,7 @@ test('init — 기본값을 쓰고 다시 돌려도 고치지 않는다', () => 
   const cfg = JSON.parse(readFileSync(p, 'utf8'));
   assert.equal(cfg.branch, 'build/demo');
   assert.equal(cfg.reviewLevel, 'medium');
-  assert.deepEqual(cfg.budgets, { impl: 10, reviewA: 6, reviewB: 3, fix: 4 });
+  assert.deepEqual(cfg.budgets, { impl: 10, reviewA: 6, reviewB: 3, fix: 4, analyze: 8 });
   const again = s.run('init', REL);
   assert.equal(again.status, 0);
   assert.match(again.stdout, /이미 있다/);
@@ -540,4 +541,270 @@ test('앞 묶음 전부 — 2번 묶음이 덜 끝난 3번 묶음은 거부(세�
   assert.equal(r.status, 1);
   assert.match(r.stderr, /2번 묶음이 끝나지 않았다: r5\(대기\)/);
   same(s, 0);
+});
+
+// ── 37차 — 고도화 갈래: 요건마다 현행 분석(analyze) → 질문 풀이 → 승인 → 구현 ──
+const GOOD = '## 흐름\n- src/base.txt:1 에서 시작\n';
+const ONE = { screens: ONLY_A.screens, reqs: [REQS[0]] };
+// 고도화 장면 — tables.md 없음 · 기본은 승인 전(분석이 승인 해시에 들어간다)
+const enh = (o = {}) => {
+  const s = scene({ tables: null, approve: false, ...o, build: { enhance: true, ...o.build } });
+  s.analyze = (n = 1, ...more) => s.run('analyze', REL, '--part', String(n), ...more);
+  s.analysisOf = (id) => readFileSync(join(s.dir, REL, `analysis/${id}.md`), 'utf8');
+  s.of = (k) => s.calls().filter((c) => c.kind === k);
+  return s;
+};
+
+test('⭐ init --enhance 는 enhance: true · 고도화는 tables.md 없이 check 통과(신규는 지금처럼 exit 1)', () => {
+  const s = enh();
+  const i = s.run('init', '.harness/build/other', '--enhance');
+  assert.equal(i.status, 0, i.stderr);
+  assert.equal(JSON.parse(readFileSync(join(s.dir, '.harness/build/other/build.json'), 'utf8')).enhance, true);
+  assert.equal(JSON.parse(readFileSync(join(s.dir, REL, 'build.json'), 'utf8')).enhance, true);
+  const c = s.run('check', REL);
+  assert.equal(c.status, 0, c.stdout);
+  const fresh = scene({ tables: null, approve: false }).run('check', REL);
+  assert.equal(fresh.status, 1);
+  assert.match(fresh.stdout, /tables\.md — 없다/);
+  // 고도화여도 tables.md 가 있으면 지금과 똑같이 검사한다
+  const bad = enh({ tables: `${TABLE_HEAD}${row('t', 'Z-99')}` });
+  assert.match(bad.run('check', REL).stdout, /Z-99/);
+});
+
+test('⭐ analyze — 고도화가 아니면 exit 1 · 요건마다 analysis/<id>.md(## 질문 절) · 읽기 전용 세션 · 다시 돌리면 세션 0 · --retry 는 그 요건만 덮는다 · 2번 묶음은 1번이 끝나기 전엔 거부', () => {
+  const no = scene({ approve: false });
+  const n = no.run('analyze', REL, '--part', '1');
+  assert.equal(n.status, 1);
+  assert.match(n.stderr, /고도화 갈래에서만/);
+  same(no, 0);
+
+  const s = enh({ scn: { analyze: [{}, {}, { body: '## 흐름\n- src/base.txt:1 새로 읽음\n' }] } });
+  const r = s.analyze();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const id of ['r1', 'r2']) {
+    const t = s.analysisOf(id);
+    assert.match(t, new RegExp(`^# 현행 분석 — ${id} `));
+    assert.match(t, /기준 커밋 [0-9a-f]{7}\n/);
+    assert.match(t, /\n## 질문\n없음\n$/);
+  }
+  const a = s.of('analyze');
+  assert.equal(a.length, 2);
+  assert.ok(a.every((c) => c.deny && c.schema), '읽기 전용 · 정해진 꼴');
+  assert.match(a[0].prompt, /\.harness\/build\/demo\/reqs\/r1\.md/);
+  assert.equal(s.state().analysis.r1.status, '완료');
+  assert.equal(s.state().analysis.r1.cites, 1);
+
+  const again = s.analyze();
+  assert.equal(again.status, 0);
+  assert.match(again.stdout, /r1 분석 있음/);
+  same(s, 2);
+
+  const r2Before = s.analysisOf('r2');
+  const re = s.analyze(1, '--retry', 'r1');
+  assert.equal(re.status, 0, re.stdout + re.stderr);
+  assert.equal(s.calls().length, 3);
+  assert.match(s.analysisOf('r1'), /새로 읽음/);
+  assert.equal(s.analysisOf('r2'), r2Before);
+  assert.match(s.analyze(1, '--retry', 'r4').stderr, /묶음에 없는 요건/);
+
+  const p2 = enh();
+  const blocked = p2.analyze(2);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /1번 묶음이 끝나지 않았다/);
+  same(p2, 0);
+});
+
+test('⭐ 없는 근거 — 걸리면 같은 세션을 한 번 이어 다시 받는다 · 멀쩡하면 통과 · 그대로면 파일에 적고 analyze · check · run 이 막는다', () => {
+  const bad = '## 흐름\n- src/none.txt:3 · src/base.txt:99\n';
+  const fixed = enh({ ...ONE, scn: { analyze: [{ body: bad }, {}] } });
+  assert.equal(fixed.analyze().status, 0);
+  const calls = fixed.of('analyze');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, true);
+  assert.match(calls[1].prompt, /src\/none\.txt:3\(파일 없음\)/);
+  assert.match(calls[1].prompt, /src\/base\.txt:99\(줄 수 1\)/);
+  assert.doesNotMatch(fixed.analysisOf('r1'), /## 없는 근거/);
+
+  const stuck = enh({ ...ONE, scn: { analyze: [{ body: bad }, { body: bad }] } });
+  assert.equal(stuck.analyze().status, 1);
+  assert.equal(stuck.of('analyze').length, 2, '다시 받기는 한 번만');
+  const t = stuck.analysisOf('r1');
+  assert.match(t, /## 없는 근거\n- src\/none\.txt:3 — 파일 없음\n- src\/base\.txt:99 — 줄 수 1\n$/);
+  assert.equal(stuck.state().analysis.r1.status, '검토 필요(없는 근거)');
+  const c = stuck.run('check', REL);
+  assert.equal(c.status, 1);
+  assert.match(c.stdout, /analysis\/r1\.md:\d+ — 없는 근거 2곳/);
+  assert.match(stuck.run('status', REL).stdout, /분석 막힘 1건/);
+  assert.equal(stuck.run('approve', REL).status, 1);
+  const n = stuck.calls().length;
+  assert.equal(stuck.part().status, 1);
+  same(stuck, n);
+
+  // 승인을 먼저 받아 둔 채 분석이 안 받아졌을 때 — run 은 세션 0
+  const none = enh({ approve: true });
+  const r = none.part();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /analysis\/r1\.md — 현행 분석이 없다/);
+  same(none, 0);
+});
+
+test('근거 풀기 — 파일 이름만(base.txt:1) · 범위(1-1) 는 통과 · 근거가 하나도 없으면 걸린다', () => {
+  const ok = enh({ ...ONE, scn: { analyze: [{ body: '- base.txt:1 과 src/base.txt:1-1\n' }] } });
+  assert.equal(ok.analyze().status, 0);
+  assert.equal(ok.of('analyze').length, 1);
+  assert.equal(ok.state().analysis.r1.cites, 2);
+  assert.doesNotMatch(ok.analysisOf('r1'), /## 없는 근거/);
+
+  const zero = enh({ ...ONE, scn: { analyze: [{ body: '근거 없는 글\n' }, { body: '그래도 없다\n' }] } });
+  assert.equal(zero.analyze().status, 1);
+  assert.equal(zero.of('analyze').length, 2);
+  assert.match(zero.of('analyze')[1].prompt, /파일:줄 근거가 하나도 없다/);
+  assert.match(zero.analysisOf('r1'), /## 없는 근거\n- \(근거 없음\) — 파일:줄 근거가 하나도 없다\n$/);
+
+  // 질문에 적힌 근거도 검사한다 — 사람이 그것을 보고 정한다
+  const inQ = enh({ ...ONE, scn: { analyze: [{ questions: ['src/none.txt:3 을 지워도 되나?'] }, { questions: ['src/base.txt:1 을 지워도 되나?'] }] } });
+  assert.equal(inQ.analyze().status, 0);
+  assert.match(inQ.of('analyze')[1].prompt, /src\/none\.txt:3\(파일 없음\)/);
+  assert.equal(inQ.state().analysis.r1.cites, 2);
+
+  // 추적 중이지만 작업 트리에 없는 파일(스파스 체크아웃 꼴)을 가리켜도 죽지 않고 「파일 없음」
+  const gone = enh({ ...ONE, scn: { analyze: [{ body: '- gone.txt:1\n' }, { body: '- gone.txt:1\n' }] } });
+  put(gone.dir, 'src/gone.txt', 'g\n');
+  gone.git('add', 'src/gone.txt');
+  gone.git('commit', '-q', '-m', 'gone');
+  gone.git('update-index', '--skip-worktree', 'src/gone.txt');
+  rmSync(join(gone.dir, 'src/gone.txt'));
+  const g = gone.analyze();
+  assert.equal(g.status, 1, g.stdout + g.stderr);
+  assert.match(gone.analysisOf('r1'), /## 없는 근거\n- gone\.txt:1 — 파일 없음\n$/);
+});
+
+test('analyze 거부 — 기본 브랜치 · 다른 브랜치 · 더러운 작업 트리(세션 0) · enhance 가 true 가 아니면 고도화가 아니다 · init --enhance 는 고도화 아닌 기존 build.json 에 exit 1', () => {
+  const refuse = (s, re) => {
+    const r = s.analyze();
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, re);
+    same(s, 0);
+  };
+  refuse(enh({ branch: null }), /기본 브랜치/);
+  const other = enh();
+  other.git('checkout', '-q', '-b', 'other');
+  refuse(other, /branch\(build\/demo\)와 다르다/);
+  const dirty = enh();
+  put(dirty.dir, 'src/base.txt', 'changed\n');
+  refuse(dirty, /작업 트리가 깨끗하지 않다/);
+  const str = enh({ build: { enhance: 'true' } });
+  refuse(str, /고도화 갈래에서만/);
+  assert.doesNotMatch(str.run('status', REL).stdout, /분석/);
+  const plain = scene({ approve: false }).run('init', REL, '--enhance');
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /고도화가 아니다/);
+});
+
+test('⭐ 답한 뒤 분석을 다시 받으면 새 질문은 답한 번호 뒤부터 — 옛 답이 새 질문의 답으로 통과하지 않는다(check exit 1 · status 막힘)', () => {
+  const s = enh({ ...ONE, scn: { analyze: [{ questions: ['권한을 어디서 거나?'] }, { questions: ['삭제 허용?'] }] } });
+  assert.equal(s.analyze().status, 0);
+  put(s.dir, `${REL}/reqs/r1.md`, `${doc('r1')}\n## 결정\n- Q1: 세션에서\n`);
+  assert.equal(s.run('check', REL).status, 0);
+  assert.match(s.run('status', REL).stdout, /r1 · 묶음 1 · 대기 · - · 분석 완료/);
+  assert.equal(s.analyze(1, '--retry', 'r1').status, 0);
+  assert.match(s.analysisOf('r1'), /## 질문\n- Q2: 삭제 허용\?\n$/);
+  const c = s.run('check', REL);
+  assert.equal(c.status, 1);
+  assert.match(c.stdout, /질문 Q2 에 답이 없다/);
+  assert.match(s.run('status', REL).stdout, /r1 · 묶음 1 · 대기 · - · 분석 막힘 1건/);
+});
+
+test('citesOf · analysisText — 범위 · 나열은 큰 줄 · 경로 없는 :줄 과 주소 포트는 건너뜀 · 실행기 절과 겹치는 제목은 낮춘다', async () => {
+  const { citesOf, analysisText } = await import('../lib/build.mjs');
+  const c = citesOf('a/B.java:89-102 · x.ts:230,231-232 · :231 · http://host.com:8080/x · 127.0.0.1:8080 · 0.5:1 · (src/y.mjs:7).');
+  assert.deepEqual(c.map((x) => [x.path, x.line]), [['a/B.java', 102], ['x.ts', 232], ['src/y.mjs', 7]]);
+  const t = analysisText({ req: { id: 'r1', title: 't' }, commit: 'abcdef0123', body: '## 질문\n본문 속 제목\n## 없는 근거\n', questions: ['가\n나'], bad: [] });
+  assert.match(t, /기준 커밋 abcdef0\n/);
+  assert.match(t, /### 질문\n본문 속 제목\n### 없는 근거\n/);
+  assert.match(t, /\n## 질문\n- Q1: 가 나\n$/);
+  assert.match(analysisText({ req: { id: 'r1', title: 't' }, commit: 'a', body: 'b', questions: ['가'], bad: [], from: 2 }), /\n## 질문\n- Q3: 가\n$/);
+  assert.equal(t, analysisText({ req: { id: 'r1', title: 't' }, commit: 'abcdef0123', body: '## 질문\n본문 속 제목\n## 없는 근거\n', questions: ['가\n나'], bad: [] }));
+});
+
+test('⭐ 질문 — 답이 없으면 check · approve 가 막고 ## 결정 에 답하면 approve 통과 → run 완료 · 지시문이 고도화 꼴 · 정리본에 분석 줄', () => {
+  const s = enh({ ...ONE, scn: { analyze: [{ questions: ['권한을 어디서 거나?', '삭제 허용?'] }], impl: [{ write: W('src/r1.txt') }] } });
+  assert.equal(s.analyze().status, 0);
+  assert.match(s.analysisOf('r1'), /## 질문\n- Q1: 권한을 어디서 거나\?\n- Q2: 삭제 허용\?\n$/);
+  assert.match(s.analyze().stdout, /r1 Q1: 권한을 어디서 거나/);
+  const c = s.run('check', REL);
+  assert.equal(c.status, 1);
+  assert.match(c.stdout, /reqs\/r1\.md:1 — 질문 Q1 에 답이 없다/);
+  assert.match(c.stdout, /질문 Q2 에 답이 없다/);
+  assert.equal(s.run('approve', REL).status, 1);
+  put(s.dir, `${REL}/reqs/r1.md`, `${doc('r1')}\n## 결정\n- Q1: 세션에서\n`);
+  assert.match(s.run('approve', REL).stdout, /Q2 에 답이 없다/);
+  put(s.dir, `${REL}/reqs/r1.md`, `${doc('r1')}\n## 결정\n- Q1: 세션에서\n- Q2: 허용 안 함\n`);
+  assert.equal(s.run('approve', REL).status, 0);
+
+  const r = s.part();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(s.state().reqs.r1.status, '완료');
+  const impl = s.of('impl')[0].prompt;
+  assert.match(impl, /현행 분석 \.harness\/build\/demo\/analysis\/r1\.md 를 끝까지 읽는다/);
+  assert.match(impl, /건드리면 안 되는 동작/);
+  assert.match(impl, /DB 는 지금 있는 테이블을 쓴다/);
+  assert.doesNotMatch(impl, /tables\.md 의 테이블만/);
+  assert.match(s.of('judge')[0].prompt, /analysis\/r1\.md 는 구현 전에 다른 세션이 쓴 현행 분석이다/);
+  const rep = readFileSync(join(s.dir, REL, 'report/part-1.md'), 'utf8');
+  assert.match(rep, /- 현행 분석: 근거 1곳 · 추정 0곳 · 질문 2개 · \$0\.50/);
+  assert.match(rep, /- 현행 분석 비용 합 \$0\.50/);
+  assert.match(s.run('status', REL).stdout, /r1 · 묶음 1 · 완료 · [0-9a-f]{7} · 분석 완료/);
+});
+
+test('승인 뒤 분석을 다시 받으면 run 이 승인 뒤 바뀜 exit 1(세션 0) · 2번 묶음은 rules.md 없이 분석 → 승인 → 구현', () => {
+  const s = enh({ scn: { analyze: [{}, {}, { body: '## 흐름\n- src/base.txt:1 바뀐 글\n' }, {}], impl: [{ write: W('src/r4.txt') }] } });
+  assert.equal(s.analyze().status, 0);
+  assert.equal(s.run('approve', REL).status, 0);
+  assert.equal(s.analyze(1, '--retry', 'r1').status, 0);
+  const n = s.calls().length;
+  const r = s.part();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /승인 뒤 바뀜/);
+  same(s, n);
+
+  // 1번 묶음은 끝난 것으로(cum 없는 state.json 이어도 죽지 않는다) — 2번 묶음
+  put(s.dir, `${REL}/state.json`, JSON.stringify({ reqs: { r1: { status: '완료' }, r2: { status: '완료' } } }));
+  assert.equal(s.analyze(2).status, 0);
+  assert.match(s.analysisOf('r4'), /^# 현행 분석 — r4 /);
+  assert.equal(s.run('approve', REL).status, 0);
+  const p = s.part(2);
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.equal(s.state().reqs.r4.status, '완료');
+  assert.match(s.of('impl')[0].prompt, /analysis\/r4\.md/);
+});
+
+test('분석 비용도 cap 에 걸린다 — 분석 한 번 값보다 작게 두면 둘째 요건을 안 돌리고 exit 1', () => {
+  const s = enh({ build: { cap: 0.4 } });
+  const r = s.analyze();
+  assert.equal(r.status, 1);
+  assert.equal(s.of('analyze').length, 1);
+  assert.match(r.stdout, /비용 상한/);
+  assert.equal(s.state().analysis.r1.status, '완료');
+  assert.equal(s.state().analysis.r2, undefined);
+});
+
+test('분석이 끊기면(정해진 꼴 없음) 끊김(분석 …) 으로 적고 파일을 안 쓴다 · 묶음이 멈춘다', () => {
+  const s = enh({ ...ONE, scn: { analyze: [{ fail: true }] } });
+  assert.equal(s.analyze().status, 1);
+  assert.match(s.state().analysis.r1.status, /^끊김\(분석/);
+  assert.equal(existsSync(join(s.dir, REL, 'analysis/r1.md')), false);
+});
+
+test('⭐ 신규(고도화 아님) — 구현 · 판정 지시문은 분석 글이 없고 tables.md 규칙 그대로 · 정리본에 분석 줄이 없다 · cum 없는 state.json 으로도 돈다', () => {
+  const s = scene({ ...ONLY_A, reqs: [REQS[0]], scn: { impl: [{ write: W('src/r1.txt') }] } });
+  put(s.dir, `${REL}/state.json`, JSON.stringify({ reqs: {} }));
+  const r = s.part();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const impl = s.calls().find((c) => c.kind === 'impl').prompt;
+  assert.match(impl, /1\. 요건 문서를 끝까지 읽는다\. 「본보기」에 적힌 기존 코드를 읽고/);
+  assert.match(impl, /3\. 구현한다\. 요건이 요구하지 않은 것은 고치지 않는다\.\n4\./);
+  assert.match(impl, /DB 는 \.harness\/build\/demo\/tables\.md 의 테이블만 쓴다/);
+  assert.doesNotMatch(s.calls().map((c) => c.prompt).join('\n'), /analysis\//);
+  assert.doesNotMatch(readFileSync(join(s.dir, REL, 'report/part-1.md'), 'utf8'), /현행 분석/);
 });

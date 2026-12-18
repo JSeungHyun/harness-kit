@@ -34,7 +34,7 @@
       "Artifact"
     ],
     "ask": [
-      "Bash(node .harness/tools/build-run.mjs approve *)", "Bash(node .harness/tools/build-run.mjs run *)",
+      "Bash(node .harness/tools/build-run.mjs approve *)", "Bash(node .harness/tools/build-run.mjs analyze *)", "Bash(node .harness/tools/build-run.mjs run *)",
       "Bash(*--force*)", "Bash(git restore *)", "Bash(git stash drop*)", "Bash(git stash clear*)"
     ]
   },

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // 기획서 기반 구축 실행기(36차) — 요건마다 구현 세션 → verify → 리뷰(코드 리뷰 + 수용 기준 · 지적 처분 판정) → 수정(최대 2번) → 실행기가 커밋. 설계안.
-//   node .harness/tools/build-run.mjs <init|check|approve|run|report|status> <B> [--part N] [--retry <id>]
+// 고도화 갈래(37차 · init --enhance) — 구현 전에 analyze 가 요건마다 읽기 전용 세션으로 현행 분석을 받는다.
+//   node .harness/tools/build-run.mjs <init|check|approve|analyze|run|report|status> <B> [--part N] [--retry <id>]
 // 흐름과 작업 폴더의 파일은 templates/skills/exec-build/SKILL.md. 순수 부분(검사 · 해시 · 정리본)은 lib/build.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { cli } from '../lib/config.mjs';
-import { check, commitMessage, criteriaOf, defaults, fingerprintOf, hashBundle, orderPart, parseScreens, readBundle, reportText, summaryLine } from '../lib/build.mjs';
+import { analysisErrors, analysisText, check, citesOf, commitMessage, criteriaOf, defaults, fingerprintOf, hashBundle, itemsOf, orderPart, parseScreens, readBundle, reportText, summaryLine, validId } from '../lib/build.mjs';
 
 const out = (s) => process.stdout.write(`${s}\n`);
 const fail = (msg) => { throw new Error(msg); };
@@ -28,7 +29,9 @@ const VERDICT = { type: 'object', required: ['criteria', 'findings', 'overall'],
   findings: { type: 'array', items: { type: 'object', required: ['summary', 'file', 'disposition', 'reason'], properties: {
     summary: { type: 'string' }, file: { type: 'string' }, line: { type: 'integer' }, disposition: { type: 'string', enum: ['fix', 'fixed', 'keep'] }, reason: { type: 'string' } } } },
   extra: { type: 'array', items: { type: 'string' } }, overall: { type: 'string', enum: ['pass', 'fail'] } } };
+const ANALYSIS = { type: 'object', required: ['body', 'questions'], properties: { body: { type: 'string' }, questions: { type: 'array', items: { type: 'string' } } } };
 const DENY = ['Edit', 'Write', 'NotebookEdit'];
+const USAGE = '사용법: node .harness/tools/build-run.mjs <init|check|approve|analyze|run|report|status> <B> [--part N] [--retry <id>] [--enhance(init)]';
 // 리뷰 답 첫 줄의 「N findings」 — 꼴이 다르면 null(견주지 않는다)
 const findingCount = (text) => {
   const t = String(text ?? '');
@@ -37,28 +40,33 @@ const findingCount = (text) => {
   return t.split('\n').filter((l) => /^\s*\d+\.\s/.test(l)).length || null; // 첫 줄이 다른 꼴이면 번호 붙은 줄을 센다
 };
 
-const RULES = ({ rel, db }) => `규칙
+const RULES = ({ rel, db, enhance }) => `규칙
 - 요건 문서와 ${rel}/ · .harness/ · .claude/ 아래 파일은 고치지 않는다.
-- ${rel}/rules.md 가 있으면 먼저 읽고 따른다. ${db ? `DB 는 ${db}. ` : ''}DB 는 ${rel}/tables.md 의 테이블만 쓴다 — 없는 테이블이 필요하면 만들지 말고 status 를 question 으로 하고 questions 에 적는다.
+- ${rel}/rules.md 가 있으면 먼저 읽고 따른다. ${db ? `DB 는 ${db}. ` : ''}${enhance
+    ? `DB 는 지금 있는 테이블을 쓴다. 새 테이블 · 컬럼은 요건 문서의 「DB」 절(과 ${rel}/tables.md 가 있으면 그 목록)에 적힌 것만 만든다 — 그 밖에 필요하면 만들지 말고 status 를 question 으로 하고 questions 에 적는다.`
+    : `DB 는 ${rel}/tables.md 의 테이블만 쓴다 — 없는 테이블이 필요하면 만들지 말고 status 를 question 으로 하고 questions 에 적는다.`}
 - git 으로 커밋 · 푸시 · stash · 되돌리기 · 브랜치 이동을 하지 않는다(커밋은 실행기가 한다).
 - DB 에 접속하지 않는다. 서버를 띄우지 않는다. 브라우저를 열지 않는다.
 - 하위 세션 · 서브에이전트를 띄우지 않는다. 스킬(/exec-cycle 등)을 부르지 않는다 — 이 지시문이 절차다.
 - 요건이 모호해 구현을 정할 수 없으면 추측으로 만들지 말고 status 를 question 으로 하고 questions 에 적는다. 스스로 정해도 되는 작은 선택은 정하고 decisions 에 적는다.
 마지막 답은 정해진 꼴로 낸다 — status(done · question · blocked) · design · summary · files(바꾼 파일) · decisions · questions · disputes.`;
+const again = (K, id) => (K.enhance ? ` 현행 분석 ${K.rel}/analysis/${id}.md 도 다시 읽는다.` : '');
 const P = {
   impl: (K, id) => `${K.rel}/reqs/${id}.md 의 요건을 이 저장소에 구현하라.
 
 순서
-1. 요건 문서를 끝까지 읽는다. 「본보기」에 적힌 기존 코드를 읽고 이 저장소의 방식(이름 · 구조 · 쿼리 · 화면 스크립트 작성법)을 파악한다.
+1. ${K.enhance
+    ? `요건 문서(「결정」 절 포함)와 현행 분석 ${K.rel}/analysis/${id}.md 를 끝까지 읽는다. 분석이 가리킨 파일:줄을 직접 열어 확인하고 이 저장소의 방식(이름 · 구조 · 쿼리 · 화면 스크립트 작성법)을 파악한다. 분석은 구현 전에 다른 세션이 쓴 글이다 — 지금 코드와 다르면 지금 코드를 따르고 decisions 에 적는다.`
+    : '요건 문서를 끝까지 읽는다. 「본보기」에 적힌 기존 코드를 읽고 이 저장소의 방식(이름 · 구조 · 쿼리 · 화면 스크립트 작성법)을 파악한다.'}
 2. 구현 전에 설계 메모를 5~10줄로 정한다(어느 파일에 무엇을 더하고 바꾸는지). 메모는 마지막 답의 design 칸에 적는다.
-3. 구현한다. 요건이 요구하지 않은 것은 고치지 않는다.
+3. ${K.enhance ? '구현한다. 요건이 요구하지 않은 것은 고치지 않는다. 분석의 「건드리면 안 되는 동작」은 그대로 둔다 — 요건이 바꾸라고 한 것만 예외다.' : '구현한다. 요건이 요구하지 않은 것은 고치지 않는다.'}
 4. node .harness/tools/verify.mjs 를 돌려 통과를 확인한다.
 
 ${RULES(K)}`,
-  revise: (K, id) => `${K.rel}/reqs/${id}.md 요건 문서가 바뀌었다(수정). 이 요건은 이미 구현돼 커밋돼 있다 — 문서를 다시 읽고 지금 코드와 다른 부분만 고쳐라. 요건이 요구하지 않은 것은 고치지 않는다. 고친 뒤 node .harness/tools/verify.mjs 를 돌려 통과시킨다.
+  revise: (K, id) => `${K.rel}/reqs/${id}.md 요건 문서가 바뀌었다(수정). 이 요건은 이미 구현돼 커밋돼 있다 — 문서를 다시 읽고 지금 코드와 다른 부분만 고쳐라. 요건이 요구하지 않은 것은 고치지 않는다.${again(K, id)} 고친 뒤 node .harness/tools/verify.mjs 를 돌려 통과시킨다.
 
 ${RULES(K)}`,
-  interrupted: (K, id) => `끊겼다 — ${K.rel}/reqs/${id}.md 요건 문서를 다시 읽고, 지금 작업 트리의 변경을 확인해 마무리하라. 끝낸 뒤 node .harness/tools/verify.mjs 를 돌려 통과시킨다.
+  interrupted: (K, id) => `끊겼다 — ${K.rel}/reqs/${id}.md 요건 문서를 다시 읽고, 지금 작업 트리의 변경을 확인해 마무리하라.${again(K, id)} 끝낸 뒤 node .harness/tools/verify.mjs 를 돌려 통과시킨다.
 
 ${RULES(K)}`,
   verifyFail: (file, K) => `실행기가 돌린 verify 가 실패했다. 출력은 ${file} 에 있다. 원인을 고치고 node .harness/tools/verify.mjs 를 다시 돌려 통과시켜라.
@@ -71,10 +79,34 @@ ${RULES(K)}`,
 - 판정은 met · unmet · unknown. 근거는 코드에서 직접 확인한 것만 적는다(파일:줄). 화면을 띄워야만 알 수 있어 코드로 확인하지 못한 것은 unknown.
 - 기준마다 바뀐 코드를 실제로 따라가 본다(화면 스크립트 → 요청 → 컨트롤러 → 서비스 → 쿼리). 구현한 쪽의 설명이나 주석을 믿지 않는다.
 - 코드 리뷰가 낸 지적을 하나도 빼지 말고 findings 로 옮기고, 하나씩 fix(이번 변경이 만든 결함 — 고쳐야 완료) 또는 keep(고치지 않는다)과 이유를 적는다. 권한 · 인증 · 입력 검증 · 데이터 유실에 닿는 지적은 요건이 그렇게 하라고 적지 않은 한 fix 다. keep 한 지적은 이유와 함께 사람에게 보고된다. 지적이 없으면 findings 는 빈 배열.
-- 요건이 요구하지 않은 변경이 있으면 extra 에 적는다.
+- 요건이 요구하지 않은 변경이 있으면 extra 에 적는다.${K.enhance ? `
+- ${K.rel}/analysis/${id}.md 는 구현 전에 다른 세션이 쓴 현행 분석이다. 판정 근거로 삼지 않는다(근거는 지금 코드와 요건 문서뿐). 다만 그 「건드리면 안 되는 동작」이 이번 변경으로 깨졌으면 findings 에 fix 로 적는다.` : ''}
 - 파일을 고치지 않는다. DB · 서버 · 브라우저를 쓰지 않는다. 하위 세션을 띄우지 않는다.
 결과는 정해진 꼴로 낸다 — criteria[{id, verdict, evidence}] · findings[{summary, file, line, disposition, reason}] · extra · overall(pass · fail).`,
   rejudge: () => `구현한 쪽이 지적을 반영해 수정했다. 앞서 unmet · fix 로 적은 항목을 지금 코드로 다시 확인하고, 다른 기준은 이번 수정으로 깨지지 않았는지만 본다. 앞의 코드 리뷰 지적은 그대로 findings 에 옮기되 처분(disposition)을 다시 정한다 — 수정으로 해소된 것은 fixed, 아직 고쳐야 하면 fix, 고치지 않기로 한 것은 keep. 파일은 고치지 않는다. 전체 결과를 같은 꼴로 다시 낸다.`,
+  analyze: (K, req) => `${K.rel}/reqs/${req.id}.md 는 앞으로 다른 세션이 구현할 요건이다. 구현하지 않는다. 이 요건이 닿는 기존 코드를 읽고, 구현할 세션이 틀리지 않게 「지금 어떻게 돼 있나」를 적어라.
+
+순서
+1. 요건 문서를 끝까지 읽는다(수용 기준 id 포함).${(req.after ?? []).length ? ` 이 요건은 ${req.after.join(' · ')} 뒤에 구현된다 — 그 요건 문서(${req.after.map((a) => `${K.rel}/reqs/${a}.md`).join(' · ')})도 읽는다.` : ''}
+2. 요건이 닿는 기존 코드를 실제로 따라가 읽는다 — 화면(뷰 · 스크립트) → 요청 주소 → 컨트롤러 → 서비스 → 쿼리. 비슷한 일을 이미 하는 기존 기능이 있으면 그것도 끝까지 따라간다.
+3. 아래 절을 이 순서 · 이 제목으로 body 에 쓴다.
+## 흐름 — 지금 동작을 단계로. 줄마다 근거.
+## 지금 규칙 — 권한 · 인증 · 입력 검증 · 상태 조건이 어디서 어떻게 걸리나. 이 요건과 같은 종류의 기존 기능이 지키는 규칙을 빠짐없이.
+## 쓰는 테이블 · 컬럼
+## 영향 범위 — 바꿀 코드를 부르는 다른 곳(검색으로 확인한 호출처). 없으면 「없음(무엇으로 검색했나)」.
+## 수용 기준마다 바꿀 곳 — 기준 id 마다: 어느 파일 · 어느 함수에 무엇을 더하거나 바꾸나 · 그대로 따라 할 기존 코드 · 빠뜨리기 쉬운 것.
+## 건드리면 안 되는 동작 — 이 변경 뒤에도 그대로여야 하는 기존 동작.
+4. 요건과 코드가 어긋나는 곳, 요건만으로는 정할 수 없어 사람이 정해야 하는 것은 body 에 쓰지 말고 questions 에 한 항목씩 적는다(무엇을 정해야 하나 · 고를 수 있는 답 · 근거). 없으면 빈 배열.
+
+규칙
+- 근거는 저장소 루트부터의 경로:줄 꼴로 적는다(예 src/a/B.java:120). 실행기가 그 파일과 줄이 실제로 있는지 검사한다.
+- 코드에서 직접 읽어 확인한 것만 적는다. 확인하지 못한 것은 「추정」이라고 적는다.
+- 파일을 만들지도 고치지도 않는다. git 으로 아무것도 바꾸지 않는다. DB · 서버 · 브라우저 · 테스트 실행 · verify 를 쓰지 않는다. 하위 세션 · 스킬을 쓰지 않는다.
+- body 는 200줄을 넘기지 않는다. 「질문」 절은 쓰지 않는다(questions 로 낸다).
+결과는 정해진 꼴로 낸다 — body(마크다운) · questions(문자열 배열).`,
+  analyzeFix: (bad, total) => (total
+    ? `근거 검사에서 걸렸다 — ${bad.map((x) => `${x.raw}(${x.why})`).join(' · ')}. 그 파일 · 줄을 다시 열어 확인하고(없는 것은 빼거나 「추정」으로), 근거를 저장소 루트부터의 경로:줄로 고쳐 전체 결과를 같은 꼴로 다시 낸다. 파일은 고치지 않는다.`
+    : '근거 검사에서 걸렸다 — 파일:줄 근거가 하나도 없다. 읽은 코드의 근거를 저장소 루트부터의 경로:줄로 적어 전체 결과를 같은 꼴로 다시 낸다. 파일은 고치지 않는다.'),
   missing: (m, f) => `판정에서 빠졌다 —${m.length ? ` 기준 id ${m.join(' · ')}` : ''}${m.length && f ? ' ·' : ''}${f ? ` 코드 리뷰가 낸 지적 ${f[0]}건 중 ${f[1]}건만 findings 에 옮겼다(하나씩 따로 다 옮긴다 · 합치지 않는다)` : ''}. 빠진 것까지 넣어 전체 결과를 같은 꼴로 다시 낸다. 파일은 고치지 않는다.`,
 };
 
@@ -83,7 +115,7 @@ const gitAt = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', maxBuf
 const gitOut = (cwd, ...a) => gitAt(cwd, ...a).stdout ?? '';
 
 function context(Barg, needCfg = true) {
-  if (!Barg) fail('사용법: node .harness/tools/build-run.mjs <init|check|approve|run|report|status> <B> [--part N] [--retry <id>]');
+  if (!Barg) fail(USAGE);
   const top = gitAt(process.cwd(), 'rev-parse', '--show-toplevel');
   if (top.status !== 0) fail('git 저장소 안에서 돌려야 한다');
   const root = resolve(top.stdout.trim());
@@ -95,13 +127,13 @@ function context(Barg, needCfg = true) {
     if (!existsSync(join(B, 'build.json'))) fail(`build.json 이 없다: ${join(B, 'build.json')} — init 을 먼저`);
     const raw = JSON.parse(readFileSync(join(B, 'build.json'), 'utf8'));
     const d = defaults(raw.name ?? basename(B));
-    C.cfg = { ...d, ...raw, roles: { ...d.roles, ...raw.roles }, budgets: { ...d.budgets, ...raw.budgets }, minutes: { ...d.minutes, ...raw.minutes } };
+    C.cfg = { ...d, ...raw, roles: { ...d.roles, ...raw.roles }, budgets: { ...d.budgets, ...raw.budgets }, minutes: { ...d.minutes, ...raw.minutes }, enhance: raw.enhance === true };
   }
   return C;
 }
 
 const statePath = (C) => join(C.B, 'state.json');
-const loadState = (C) => readJson(statePath(C), { name: C.cfg.name, windows: null, cum: {}, reqs: {} });
+const loadState = (C) => ({ name: C.cfg.name, windows: null, cum: {}, reqs: {}, analysis: {}, ...readJson(statePath(C), {}) });
 const saveState = (C) => { C.state.name = C.cfg.name; writeJson(statePath(C), C.state); };
 
 function findClaude(cfg) {
@@ -118,16 +150,26 @@ function findClaude(cfg) {
 const verifyCmd = () => (process.env.HARNESS_BUILD_VERIFY ? JSON.parse(process.env.HARNESS_BUILD_VERIFY) : [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'verify.mjs')]);
 
 // ── 명령 ──
-function init(C) {
+function init(C, opt) {
   mkdirSync(C.B, { recursive: true });
   const p = join(C.B, 'build.json');
-  if (existsSync(p)) return out(`= build.json 이 이미 있다 — 고치지 않는다: ${p}`);
-  writeJson(p, defaults(basename(C.B)));
-  out(`+ ${p} — 기획서 · DB 종류 · 작업 브랜치를 채운다`);
+  if (existsSync(p)) {
+    if (opt.enhance && readJson(p, {}).enhance !== true) fail(`build.json 이 이미 있고 고도화가 아니다 — 그 파일의 enhance 를 true 로 고친다: ${p}`);
+    return out(`= build.json 이 이미 있다 — 고치지 않는다: ${p}`);
+  }
+  writeJson(p, { ...defaults(basename(C.B)), enhance: !!opt.enhance });
+  out(`+ ${p} — 기획서 · DB 종류 · 작업 브랜치를 채운다${opt.enhance ? ' (고도화 갈래 — 요건마다 analyze 로 현행 분석을 먼저 받는다)' : ''}`);
+}
+
+// 검사 + 현행 분석 쪽 오류(고도화) — 분석이 아직 없는 것은 오류가 아니다
+function checkAll(b) {
+  const r = check(b);
+  const ids = (Array.isArray(b.reqs?.reqs) ? b.reqs.reqs : []).filter((x) => validId(x?.id)).map((x) => x.id);
+  return { ...r, errors: [...r.errors, ...analysisErrors(b, ids, false)] };
 }
 
 function runCheck(C) {
-  const r = check(readBundle(C.B));
+  const r = checkAll(readBundle(C.B));
   for (const e of r.errors) out(`⛔ ${e}`);
   out(summaryLine(r));
   if (r.errors.length) process.exitCode = 1;
@@ -135,7 +177,7 @@ function runCheck(C) {
 }
 
 function approve(C) {
-  const r = check(readBundle(C.B));
+  const r = checkAll(readBundle(C.B));
   if (r.errors.length) {
     for (const e of r.errors) out(`⛔ ${e}`);
     fail(`검사가 통과해야 승인한다 — ⛔ ${r.errors.length}건`);
@@ -148,9 +190,11 @@ function approve(C) {
 function status(C) {
   const b = readBundle(C.B);
   const s = loadState(C);
+  // 분석 칸은 파일 기준 — 사람이 분석 글을 고친 뒤에도 맞게
+  const an = (id) => { if (b.analysis[id] == null) return '-'; const n = analysisErrors(b, [id], false).length; return n ? `막힘 ${n}건` : '완료'; };
   for (const r of Array.isArray(b.reqs?.reqs) ? b.reqs.reqs : []) {
     const e = s.reqs[r.id] ?? {};
-    out(`${r.id} · 묶음 ${r.part} · ${e.status ?? '대기'} · ${e.commit ? e.commit.slice(0, 7) : '-'}`);
+    out(`${r.id} · 묶음 ${r.part} · ${e.status ?? '대기'} · ${e.commit ? e.commit.slice(0, 7) : '-'}${C.cfg.enhance ? ` · 분석 ${an(r.id)}` : ''}`);
   }
 }
 
@@ -176,7 +220,7 @@ function say(C, s) {
 const pct = (x) => (x == null ? '?' : `${Math.round(x * 100)}%`);
 const windowsText = (C) => `5시간 ${pct(C.limit?.five_hour?.utilization)} · 7일 ${pct(C.limit?.seven_day?.utilization)}`;
 const tight = (C) => (C.limit?.five_hour?.utilization ?? 0) >= C.cfg.limitStop || (C.limit?.seven_day?.utilization ?? 0) >= C.cfg.limitStop;
-const totalCost = (C) => Object.values(C.state.reqs).reduce((a, e) => a + (e.cost ?? 0), 0);
+const totalCost = (C) => [...Object.values(C.state.reqs), ...Object.values(C.state.analysis)].reduce((a, e) => a + (e.cost ?? 0), 0);
 // 상한(cap)은 이번 실행이 쓴 몫으로 잰다 — 누적으로 재면 다음 묶음이 시작도 못 한다
 const ranCost = (C) => totalCost(C) - (C.spent0 ?? 0);
 
@@ -275,7 +319,7 @@ function commitDone(C, req, revision) {
 
 // 요건 하나 — { status, stop }
 async function runReq(C, req, mode) {
-  const K = { rel: C.rel, db: C.cfg.db };
+  const K = { rel: C.rel, db: C.cfg.db, enhance: C.cfg.enhance === true };
   const E = C.state.reqs[req.id] ??= {};
   const docFile = join(C.B, 'reqs', `${req.id}.md`);
   const fpNow = () => fingerprintOf(readFileSync(docFile, 'utf8'), req);
@@ -392,25 +436,46 @@ async function run(C, opt) {
   const list = orderPart(reqs, part);
   if (!list.length) fail(`${part}번 묶음에 요건이 없다`);
   if (opt.retry && !list.some((r) => r.id === opt.retry)) fail(`--retry ${opt.retry}: ${part}번 묶음에 없는 요건이다`);
+  const errs = analysisErrors(b, list.map((r) => r.id), true);
+  if (errs.length) {
+    for (const e of errs) out(`⛔ ${e}`);
+    fail(`현행 분석 · 질문이 정리돼야 돈다 — ⛔ ${errs.length}건`);
+  }
   C.state = loadState(C);
+  await guarded(C, () => runPart(C, opt, b, reqs, list));
+}
+
+// 동시에 둘이 돌지 않게 — runner(이 실행기) · child(띄운 세션). run · analyze 가 같이 쓴다
+async function guarded(C, fn) {
   const S = C.state;
-  // 동시에 둘이 돌지 않게 — runner(이 실행기) · child(띄운 세션)
   if (S.runner && S.runner !== process.pid && alive(S.runner)) fail(`이미 돌고 있다(pid ${S.runner}) — 그 프로세스가 build-run 이 아니면 state.json 의 runner 를 지운다`);
   if (S.child && alive(S.child)) fail(`앞 실행이 띄운 세션이 아직 돈다(pid ${S.child}) — 끝나기를 기다리거나 사용자가 끈다. 그 프로세스가 claude 가 아니면 state.json 의 child 를 지운다`);
   delete S.child;
   S.runner = process.pid;
   saveState(C);
-  try { await runPart(C, opt, b, reqs, list); } finally { delete C.state.runner; delete C.state.child; saveState(C); }
+  try { await fn(); } finally { delete C.state.runner; delete C.state.child; saveState(C); }
 }
+
+const openBefore = (C, reqs, part) => {
+  const open = reqs.filter((r) => r.part < part && C.state.reqs[r.id]?.status !== '완료');
+  if (open.length) fail(`${Math.min(...open.map((r) => r.part))}번 묶음이 끝나지 않았다: ${open.map((r) => `${r.id}(${C.state.reqs[r.id]?.status ?? '대기'})`).join(' · ')}`);
+};
+const onBranch = (C) => {
+  const branch = gitOut(C.root, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  if (branch === 'main' || branch === 'master') fail(`기본 브랜치(${branch})에서는 돌지 않는다 — ${C.cfg.branch} 에서`);
+  if (branch !== C.cfg.branch) fail(`현재 브랜치 ${branch} 가 build.json 의 branch(${C.cfg.branch})와 다르다`);
+};
+const needClaude = (C) => {
+  C.claude = findClaude(C.cfg);
+  if (!C.claude) fail('claude 실행 파일을 못 찾았다 — build.json 의 claude 에 경로를 적거나(Windows 는 claude.exe) HARNESS_BUILD_CLAUDE 를 둔다');
+};
 
 async function runPart(C, opt, b, reqs, list) {
   const { part } = opt;
   C.spent0 = totalCost(C);
   const st = (id) => C.state.reqs[id]?.status;
   // 2 브랜치
-  const branch = gitOut(C.root, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
-  if (branch === 'main' || branch === 'master') fail(`기본 브랜치(${branch})에서는 돌지 않는다 — ${C.cfg.branch} 에서`);
-  if (branch !== C.cfg.branch) fail(`현재 브랜치 ${branch} 가 build.json 의 branch(${C.cfg.branch})와 다르다`);
+  onBranch(C);
   // 3 작업 트리 — 남은 변경은 그 변경을 낸 요건(dirtyBy)만 이어받는다
   let resumeId = null;
   if (dirtyOutside(C)) {
@@ -423,15 +488,13 @@ async function runPart(C, opt, b, reqs, list) {
   } else C.state.dirtyBy = null;
   // 4 앞 묶음 전부
   if (part > 1) {
-    const open = reqs.filter((r) => r.part < part && st(r.id) !== '완료');
-    if (open.length) fail(`${Math.min(...open.map((r) => r.part))}번 묶음이 끝나지 않았다: ${open.map((r) => `${r.id}(${st(r.id) ?? '대기'})`).join(' · ')}`);
-    if (!/^-\s/m.test(b.rules ?? '')) fail('rules.md 에 규칙 줄이 없다 — 1번 묶음 인터뷰로 규칙을 먼저 굳힌다');
+    openBefore(C, reqs, part);
+    if (!C.cfg.enhance && !/^-\s/m.test(b.rules ?? '')) fail('rules.md 에 규칙 줄이 없다 — 1번 묶음 인터뷰로 규칙을 먼저 굳힌다');
   }
   // 5 도구
   const vc = verifyCmd();
   if (!process.env.HARNESS_BUILD_VERIFY && !existsSync(vc[1])) fail(`verify 도구가 없다: ${vc[1]}`);
-  C.claude = findClaude(C.cfg);
-  if (!C.claude) fail('claude 실행 파일을 못 찾았다 — build.json 의 claude 에 경로를 적거나(Windows 는 claude.exe) HARNESS_BUILD_CLAUDE 를 둔다');
+  needClaude(C);
 
   mkdirSync(join(C.B, 'runs'), { recursive: true });
   C.log = join(C.B, 'runs', `part-${part}.log`);
@@ -487,12 +550,112 @@ async function runPart(C, opt, b, reqs, list) {
   if (halt) process.exitCode = 1;
 }
 
+// ── analyze — 고도화 갈래: 요건마다 읽기 전용 세션이 기존 코드를 읽고 analysis/<id>.md 를 쓴다 ──
+// 분석 글의 근거(파일:줄)가 실제로 있는지 — 걸린 것 [{ raw, why }]
+function citeCheck(C, cites, files) {
+  const lines = new Map();
+  const count = (f) => {
+    if (!lines.has(f)) {
+      let n = -1; // 추적 중이지만 작업 트리에 없는 파일(스파스 체크아웃 등)은 없는 파일로 친다
+      try { const t = readFileSync(join(C.root, f), 'utf8').split('\n'); if (t[t.length - 1] === '') t.pop(); n = t.length; } catch { /* n = -1 */ }
+      lines.set(f, n);
+    }
+    return lines.get(f);
+  };
+  const bad = [];
+  for (const c of cites) {
+    const p = c.path.replace(/^\.\//, '');
+    const direct = !p.includes('..') && existsSync(join(C.root, p)) && statSync(join(C.root, p)).isFile();
+    const found = (direct ? [p] : files().filter((f) => f === p || f.endsWith(`/${p}`))).filter((f) => count(f) >= 0);
+    if (!found.length) bad.push({ raw: c.raw, why: '파일 없음' });
+    else { const max = Math.max(...found.map(count)); if (c.line > max) bad.push({ raw: c.raw, why: `줄 수 ${max}` }); }
+  }
+  return bad;
+}
+
+async function analyze(C, opt) {
+  if (C.cfg.enhance !== true) fail('analyze 는 고도화 갈래에서만 — build.json 의 enhance');
+  const part = opt.part;
+  if (!part) fail('--part N 이 필요하다');
+  // 분석은 구현이 딛고 설 코드를 읽는다 — 작업 브랜치 · 커밋된 상태에서만
+  onBranch(C);
+  if (dirtyOutside(C)) fail('작업 트리가 깨끗하지 않다 — 현행 분석은 커밋된 코드를 읽는다. 변경을 커밋하거나 치운 뒤 다시');
+  const b = readBundle(C.B);
+  const r = check(b);
+  if (r.errors.length) {
+    for (const e of r.errors) out(`⛔ ${e}`);
+    fail(`검사가 통과해야 분석한다 — ⛔ ${r.errors.length}건`);
+  }
+  const reqs = b.reqs.reqs;
+  const list = orderPart(reqs, part);
+  if (!list.length) fail(`${part}번 묶음에 요건이 없다`);
+  if (opt.retry && !list.some((x) => x.id === opt.retry)) fail(`--retry ${opt.retry}: ${part}번 묶음에 없는 요건이다`);
+  C.state = loadState(C);
+  openBefore(C, reqs, part); // 분석은 그때의 코드를 읽는다
+  await guarded(C, () => analyzePart(C, opt, list));
+}
+
+async function analyzePart(C, opt, list) {
+  const { part } = opt;
+  needClaude(C);
+  mkdirSync(join(C.B, 'runs'), { recursive: true });
+  mkdirSync(join(C.B, 'analysis'), { recursive: true });
+  C.log = join(C.B, 'runs', `analyze-part-${part}.log`);
+  C.spent0 = totalCost(C);
+  const K = { rel: C.rel };
+  let tracked = null; // git ls-files 는 한 번만
+  const files = () => (tracked ??= gitOut(C.root, 'ls-files', '-z').split('\0').filter(Boolean));
+  say(C, `━━━━ ${C.cfg.name} · ${part}번 묶음 현행 분석 · ${list.length}개 요건 · 누적 $${totalCost(C).toFixed(2)}`);
+  let halt = null;
+  for (const req of list) {
+    if (opt.retry && req.id !== opt.retry) continue;
+    const file = join(C.B, 'analysis', `${req.id}.md`);
+    if (!opt.retry && existsSync(file)) { say(C, `= ${req.id} 분석 있음 — 건너뛴다(다시 받으려면 --retry ${req.id})`); continue; }
+    if (ranCost(C) >= C.cfg.cap || tight(C)) {
+      say(C, `■ 이번 실행 비용 상한 $${C.cfg.cap} 또는 사용량 창 ${windowsText(C)} — 남은 요건을 돌리지 않는다`);
+      halt = '멈춤';
+      break;
+    }
+    const A = C.state.analysis[req.id] ??= {};
+    const common = { ...C.cfg.roles.analyze, mode: 'default', deny: [...DENY, 'Skill'], schema: ANALYSIS, minutes: C.cfg.minutes.analyze, budget: C.cfg.budgets.analyze };
+    const shape = (x) => (x.ok && typeof x.structured?.body === 'string' ? null : `끊김(분석 · ${x.ok ? '정해진 꼴 없음' : x.subtype ?? `exit ${x.exit}`})`);
+    // 질문에 적힌 근거도 본다 — 사람이 그것을 보고 정한다
+    const inspect = (x) => { const cites = citesOf([x.structured.body, ...(Array.isArray(x.structured.questions) ? x.structured.questions : [])].join('\n')); return { cites, bad: citeCheck(C, cites, files) }; };
+    say(C, `━━ 분석 ${req.id} 시작`);
+    let a = await session(C, A, req, 'analyze', { ...common, prompt: P.analyze(K, req) });
+    let stop = shape(a);
+    let res = stop ? null : inspect(a);
+    if (!stop && (!res.cites.length || res.bad.length)) {
+      a = await session(C, A, req, 'analyze-fix', { ...common, prompt: P.analyzeFix(res.bad, res.cites.length), resume: a.session });
+      stop = shape(a);
+      if (!stop) res = inspect(a);
+    }
+    if (stop) { A.status = stop; saveState(C); halt = `${req.id}: ${stop}`; break; }
+    const bad = res.cites.length ? res.bad : [{ raw: '(근거 없음)', why: '파일:줄 근거가 하나도 없다' }];
+    const body = a.structured.body;
+    const questions = (Array.isArray(a.structured.questions) ? a.structured.questions : []).map(String).filter((q) => q.trim());
+    const commit = gitOut(C.root, 'rev-parse', 'HEAD').trim();
+    // 다시 받은 질문은 이미 답한 번호 뒤부터 — 옛 답이 새 질문의 답으로 읽히지 않게
+    const from = Math.max(0, ...itemsOf(readFileSync(join(C.B, 'reqs', `${req.id}.md`), 'utf8'), '결정').map((x) => Number(/^Q(\d+)$/.exec(x.id)?.[1] ?? 0)));
+    writeFileSync(file, analysisText({ req, commit, body, questions, bad, from }));
+    Object.assign(A, { status: bad.length ? '검토 필요(없는 근거)' : '완료', cites: res.cites.length, bad: bad.length, guesses: (body.match(/추정/g) ?? []).length, questions: questions.length, commit, at: nowIso() });
+    saveState(C);
+    say(C, `━ 분석 ${req.id} → ${A.status} · 근거 ${A.cites}곳 · 없는 근거 ${A.bad} · 추정 ${A.guesses} · 질문 ${A.questions}`);
+  }
+  const nb = readBundle(C.B);
+  say(C, `━━━━ 끝 · ${list.map((r) => `${r.id}:${C.state.analysis[r.id]?.status ?? '대기'}`).join(' · ')} · 누적 $${totalCost(C).toFixed(2)}${halt ? ` · 멈춤: ${halt}` : ''}`);
+  const qs = list.flatMap((r) => itemsOf(nb.analysis[r.id], '질문').map((q) => `${r.id} ${q.id}: ${q.text}`));
+  if (qs.length) { say(C, '질문 모음 — 사람이 요건 문서 `## 결정` 에 답한다'); for (const q of qs) say(C, q); }
+  if (halt || analysisErrors(nb, list.map((r) => r.id), false).some((e) => e.includes('없는 근거'))) process.exitCode = 1;
+}
+
 function parseArgs(argv) {
   const [cmd, B, ...rest] = argv;
   const opt = {};
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--part') opt.part = Number(rest[++i]);
     else if (rest[i] === '--retry') opt.retry = rest[++i];
+    else if (rest[i] === '--enhance') opt.enhance = true;
     else fail(`모르는 옵션: ${rest[i]}`);
   }
   if (opt.part != null && !(Number.isInteger(opt.part) && opt.part >= 1)) fail('--part 는 1 이상 정수');
@@ -501,13 +664,14 @@ function parseArgs(argv) {
 
 cli(import.meta.url, async () => {
   const { cmd, B, opt } = parseArgs(process.argv.slice(2));
-  if (!['init', 'check', 'approve', 'run', 'report', 'status'].includes(cmd)) fail('사용법: node .harness/tools/build-run.mjs <init|check|approve|run|report|status> <B> [--part N] [--retry <id>]');
-  const C = context(B, ['run', 'report', 'status'].includes(cmd));
-  if (cmd === 'init') return init(C);
+  if (!['init', 'check', 'approve', 'analyze', 'run', 'report', 'status'].includes(cmd)) fail(USAGE);
+  const C = context(B, ['analyze', 'run', 'report', 'status'].includes(cmd));
+  if (cmd === 'init') return init(C, opt);
   if (cmd === 'check') return runCheck(C);
   if (cmd === 'approve') return approve(C);
   if (cmd === 'status') return status(C);
   if (cmd === 'report') { if (!opt.part) fail('--part N 이 필요하다'); C.state = loadState(C); return writeReport(C, opt.part); }
+  if (cmd === 'analyze') return analyze(C, opt);
   return run(C, opt);
 });
 

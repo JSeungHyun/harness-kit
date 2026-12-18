@@ -36,3 +36,15 @@ test('⭐ build-run 이 그 명령을 실제로 받는다 — 모르는 명령�
 test('⭐ 스킬 글에 「상한은 두지 않는다」 — 테이블 수에 상한을 두지 않는다', () => {
   assert.match(skill, /상한은 두지 않는다/);
 });
+
+test('⭐ 고도화 갈래 — 스킬이 말하는 analyze · --enhance · ## 결정 을 도구가 받는다', () => {
+  assert.match(skill, /build-run analyze /);
+  assert.match(skill, /build-run init <B> --enhance/);
+  assert.ok(skill.includes('## 결정'));
+  const cwd = tmp('nogit-');
+  const r = spawnSync(process.execPath, [root('tools/build-run.mjs'), 'analyze', 'x'], { encoding: 'utf8', cwd });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /git 저장소/);
+  assert.match(readFileSync(root('tools/build-run.mjs'), 'utf8'), /'--enhance'/);
+  assert.match(readFileSync(root('lib/build.mjs'), 'utf8'), /'결정'/);
+});
