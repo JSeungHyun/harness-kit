@@ -19,6 +19,9 @@
       "Bash(node .harness/tools/graph-find.mjs)",
       "Bash(node .harness/tools/graph-find.mjs *)",
       "Bash(node .harness/tools/cycle-skill.mjs *)",
+      "Bash(node .harness/tools/sb-read.mjs *)",
+      "Bash(node .harness/tools/build-run.mjs init *)", "Bash(node .harness/tools/build-run.mjs check *)",
+      "Bash(node .harness/tools/build-run.mjs status *)", "Bash(node .harness/tools/build-run.mjs report *)",
       "Bash(git status *)", "Bash(ls *)", "Bash(pwd)", "Bash(grep *)",
       "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(diff *)"
     ],
@@ -31,6 +34,7 @@
       "Artifact"
     ],
     "ask": [
+      "Bash(node .harness/tools/build-run.mjs approve *)", "Bash(node .harness/tools/build-run.mjs run *)",
       "Bash(*--force*)", "Bash(git restore *)", "Bash(git stash drop*)", "Bash(git stash clear*)"
     ]
   },

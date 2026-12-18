@@ -67,7 +67,8 @@ test('⛔ 배포 정책의 allow 에는 인자로 쓰기·실행에 닿는 명�
   const allow = readJson(POLICY).permissions.allow;
   assert.deepEqual(allow.filter((r) => /^Bash\((find|sort|git (diff|log|show))\b/.test(r)), []);
   const node = allow.filter((r) => /^Bash\(node\b/.test(r));
-  assert.deepEqual(node.filter((r) => !/^Bash\(node \.harness\/tools\/[\w-]+\.mjs( \*)?\)$/.test(r)), []);
+  // build-run 은 읽기 · 검사 명령(init · check · status · report)만 인자와 함께 자동 승인한다 — approve · run 은 ask
+  assert.deepEqual(node.filter((r) => !/^Bash\(node \.harness\/tools\/([\w-]+\.mjs( \*)?|build-run\.mjs (init|check|status|report) \*)\)$/.test(r)), []);
 });
 
 test('⛔ 그래프는 읽기 도구만 자동 승인한다 — 쓰기(append·alias)는 사람이 본다', () => {

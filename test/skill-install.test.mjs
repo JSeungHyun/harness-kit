@@ -60,6 +60,9 @@ test('⭐ 이식 검사 ② — 스킬이 없거나 키트 판과 다르면 ⛔ 
   assert.equal(none3.ok, false);
   assert.match(none3.observed, /exec-edge|SKILL.md 없음/);
   put(dir, '.claude/skills/exec-edge/SKILL.md', repoFile('templates/skills/exec-edge/SKILL.md'));
+  assert.equal(two([]).ok, false);
+  assert.match(two([]).observed, /exec-build|SKILL.md 없음/);
+  put(dir, '.claude/skills/exec-build/SKILL.md', repoFile('templates/skills/exec-build/SKILL.md'));
   assert.equal(two([]).ok, true, two([]).observed);
   writeFileSync(join(dir, DST), `${kit}\n- 고침\n`);
   const mine = two([]);
@@ -136,7 +139,7 @@ test('⭐ exec-edge — 이식 검사 ② 가 없음 · 다름을 ⛔ · 로컬 
   const dir = target({ ...conf }, {});
   for (const d of ['lib', 'tools', 'policy']) cpSync(join(KIT, d), join(dir, '.harness', d), { recursive: true });
   const fill = (s) => s.replaceAll('<decisions>', '<decisions>').replaceAll('<graph-tools>', '.harness/tools').replaceAll('<graph-rules>', '`.claude/rules/graph.md`');
-  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], [SRC, DST], [RSRC, RDST]]) put(dir, dst, fill(repoFile(src)));
+  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], [SRC, DST], [RSRC, RDST], ['templates/skills/exec-build/SKILL.md', '.claude/skills/exec-build/SKILL.md']]) put(dir, dst, fill(repoFile(src)));
   put(dir, '.claude/settings.local.json', JSON.stringify(applyPolicy({}, { local: true }).settings));
   const two = () => checkInstall(dir, { plugins: [] }).find((x) => x.n === '②');
   assert.equal(two().ok, false);
@@ -153,4 +156,43 @@ test('⭐ exec-edge — 이식 검사 ② 가 없음 · 다름을 ⛔ · 로컬 
   for (const p of [EDST, EPRJ]) assert.equal(spawnSync('git', ['check-ignore', '-q', p], { cwd: local.dir }).status, 0, p);
   const share = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify({ ...conf, mode: 'share' }) });
   assert.ok(applyMode('share', share.dir).rows.some((x) => x.p === EDST && x.ok));
+});
+
+// 기획서 기반 구축 스킬 exec-build — 같은 대우(프로젝트 줄 파일은 없다) (36차)
+const BSRC = 'templates/skills/exec-build/SKILL.md';
+const BDST = '.claude/skills/exec-build/SKILL.md';
+const bkit = repoFile(BSRC).replace(/\r\n/g, '\n');
+
+test('⭐ exec-build — 옛 설치 → 갱신이 깐다 · 다시 돌려도 같다 · 고치면 ⛔', () => {
+  const dir = target(conf, {});
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(read(dir, BDST), bkit);
+  assert.match(r.stdout, /✅ \.claude\/skills\/exec-build\/SKILL\.md — 새로 깔았다/);
+  assert.match(run(dir).stdout, /exec-build\/SKILL\.md — 이미 지금 것/);
+
+  const edited = target(conf, { [BDST]: `${bkit}\n- 고침\n` });
+  assert.match(run(edited).stdout, /⛔ \.claude\/skills\/exec-build\/SKILL\.md — 프로젝트가 고쳤다/);
+});
+
+test('⭐ exec-build — 이식 검사 ② 가 없음 · 다름을 ⛔ · 로컬 설치는 폴더째 숨기고 공유는 SKILL.md 를 추적한다', () => {
+  const dir = target({ ...conf }, {});
+  for (const d of ['lib', 'tools', 'policy']) cpSync(join(KIT, d), join(dir, '.harness', d), { recursive: true });
+  const fill = (s) => s.replaceAll('<decisions>', '<decisions>').replaceAll('<graph-tools>', '.harness/tools').replaceAll('<graph-rules>', '`.claude/rules/graph.md`');
+  for (const [src, dst] of [['templates/rules/harness.md', '.claude/rules/harness.md'], ['templates/rules/graph.md', '.claude/rules/graph.md'], [SRC, DST], [RSRC, RDST], [ESRC, EDST]]) put(dir, dst, fill(repoFile(src)));
+  put(dir, '.claude/settings.local.json', JSON.stringify(applyPolicy({}, { local: true }).settings));
+  const two = () => checkInstall(dir, { plugins: [] }).find((x) => x.n === '②');
+  assert.equal(two().ok, false);
+  assert.match(two().observed, /exec-build|SKILL\.md 없음/);
+  put(dir, BDST, bkit);
+  assert.equal(two().ok, true, two().observed);
+  writeFileSync(join(dir, BDST), `${bkit}\n- 고침\n`);
+  assert.match(two().observed, /SKILL\.md 프로젝트가 고쳤다/);
+
+  const local = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify(conf) });
+  applyMode('local', local.dir);
+  put(local.dir, BDST, 'x');
+  assert.equal(spawnSync('git', ['check-ignore', '-q', BDST], { cwd: local.dir }).status, 0);
+  const share = gitRepo({ 'README.md': 'x\n', '.harness/harness.json': JSON.stringify({ ...conf, mode: 'share' }) });
+  assert.ok(applyMode('share', share.dir).rows.some((x) => x.p === BDST && x.ok));
 });
